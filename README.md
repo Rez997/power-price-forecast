@@ -42,6 +42,36 @@ Test period: **August 2026 – October 2026** (≈3 months, hourly, out-of-sampl
 
 ---
 
+## 🔁 Automation & Continuous Learning
+
+The notebook trained the model **once** on data before August 2026. The `pricefc` package turns this into a daily, self-updating pipeline:
+
+1. **Update** – pulls the newest prices and day-ahead forecasts from the public SMARD API into `data/history.csv`.
+2. **Retrain** – every day the model is refit on all data known before the target day. Recent hours get more weight (exponential decay, half-life 90 days), so the model follows the market's current regime instead of last year's.
+3. **Forecast** – predicts the 24 hours of tomorrow (Europe/Berlin) and writes `forecasts/YYYY-MM-DD.csv` and `forecasts/latest.csv`.
+4. **Evaluate** – once the auction result is published, each forecast is scored against the actual price and the naive baseline in `forecasts/scores.csv`.
+
+A GitHub Actions workflow (`.github/workflows/daily-forecast.yml`) runs this every morning before the 12:00 auction and commits the results.
+
+### Walk-forward backtest
+
+Replaying the daily job over the past (each day trained only on data before that day):
+
+| Setup | Aug–Oct 2026 MAE | Nov 2025–Oct 2026 MAE |
+|---|---|---|
+| Baseline (yesterday's price) | 40.67 | 31.26 |
+| v3, trained once (notebook) | 26.91 | 19.54 |
+| v3, retrained daily | 23.29 | 16.15 |
+| **v3, retrained daily + recency weighting (half-life 90 d)** | **20.88** | **15.49** |
+
+Daily retraining with recency weighting cuts the error by **~22 %** vs. the one-off model and **~50 %** vs. the baseline over a full year.
+
+```bash
+python -m pricefc backtest --start 2025-11-01 --end 2026-11-01
+```
+
+---
+
 ## 🧠 Key Insight: Residual Load
 
 **Residual load = grid load − wind − solar**
@@ -90,21 +120,25 @@ Target: `price − price_lag_24` → prediction = `price_lag_24 + model output`
 ## 🚀 How to Run
 
 ```bash
-pip install pandas matplotlib lightgbm scikit-learn ipykernel
+pip install -r requirements.txt
+
+python -m pricefc daily       # update data + score past forecasts + forecast tomorrow
+python -m pricefc update      # only pull new data from SMARD
+python -m pricefc forecast --day 2026-11-01   # forecast a specific day
+python -m pytest -q tests     # tests
 ```
 
-1. Download the three CSV files from [SMARD Download Center](https://www.smard.de/en/downloadcenter/download-market-data) (Country: Germany, Resolution: Hour, File type: CSV, English format)
-2. Put them into the `data/` folder
-3. Open `explore.ipynb` and run all cells
+The exploration and the story behind v1–v3 are in `explore.ipynb` (uses the SMARD CSV exports in `data/`).
 
 ```
 power-price-forecast/
+├── pricefc/              # pipeline: SMARD client, features, model, backtest, CLI
 ├── data/
-│   ├── Day-ahead_prices_....csv
-│   ├── Forecasted_generation_Day-Ahead_....csv
-│   └── Forecasted_consumption_....csv
-├── images/
-│   └── forecast_v3.png
+│   ├── history.csv       # hourly store, updated daily
+│   └── *.csv             # original SMARD exports (seed data)
+├── forecasts/            # daily forecasts + scores.csv
+├── tests/
+├── .github/workflows/    # daily forecast + CI
 ├── explore.ipynb
 └── README.md
 ```
@@ -113,13 +147,13 @@ power-price-forecast/
 
 ## ⚠️ Limitations & Next Steps
 
-- **Single test window** (3 months). Next: rolling / walk-forward validation across all seasons.
+- ~~Single test window~~ → walk-forward backtest over a full year (done).
 - **No fuel prices.** Adding TTF gas and EU ETS CO₂ prices should explain the price level shift seen in v1.
 - **No cross-border flows** or neighbouring market prices.
 - **Negative prices and extreme spikes** are still hard to predict. Next: separate evaluation for these hours.
 - **15-minute products:** the day-ahead market moved to 15-minute resolution, and the model could be extended accordingly.
 - Hyperparameters were not tuned.
-- **Automation:** daily data pull and next-day forecast via an n8n workflow.
+- ~~Automation~~ → daily GitHub Actions pipeline (done).
 
 ---
 

@@ -1,0 +1,102 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+from pricefc import config, model, smard
+from pricefc.features import FEATURES, build
+
+
+def synthetic_history(days=120, end="2026-11-02"):
+    idx = pd.date_range(end=pd.Timestamp(end, tz="UTC"), periods=days * 24, freq="h", inclusive="left")
+    rng = np.random.default_rng(0)
+    h = np.arange(len(idx))
+    df = pd.DataFrame({
+        "wind_on": 15000 + 8000 * np.sin(h / 50) + rng.normal(0, 500, len(idx)),
+        "wind_off": 4000 + rng.normal(0, 300, len(idx)),
+        "solar": np.clip(10000 * np.sin((idx.hour - 6) / 12 * np.pi), 0, None),
+        "load": 50000 + 8000 * np.sin((idx.hour - 6) / 24 * 2 * np.pi),
+    }, index=idx)
+    resid = df.load - df.wind_on - df.wind_off - df.solar
+    df["price"] = 0.004 * resid + rng.normal(0, 3, len(idx))
+    return df[config.COLUMNS]
+
+
+def test_day_bounds_handle_dst():
+    for day, hours in [("2026-03-29", 23), ("2026-10-25", 25), ("2026-11-01", 24)]:
+        s, e = model.day_bounds(day)
+        assert (e - s) == pd.Timedelta(hours=hours)
+
+
+def test_features_of_day_d_do_not_use_prices_of_day_d():
+    hist = synthetic_history()
+    start, end = model.day_bounds("2026-10-20")
+    a = build(hist)
+    changed = hist.copy()
+    changed.loc[(changed.index >= start) & (changed.index < end), "price"] += 1000
+    b = build(changed)
+    rows = (a.index >= start) & (a.index < end)
+    pd.testing.assert_frame_equal(a.loc[rows, FEATURES], b.loc[rows, FEATURES])
+
+
+def test_train_and_predict_beats_baseline_on_synthetic_data():
+    hist = synthetic_history()
+    feats = build(hist)
+    start, _ = model.day_bounds("2026-10-30")
+    pred = model.predict_day(model.train(feats, start), feats, "2026-10-30")
+    assert len(pred) == 24
+    mae_model = (pred.forecast - pred.actual).abs().mean()
+    mae_base = (pred.baseline - pred.actual).abs().mean()
+    assert mae_model < mae_base
+
+
+def test_predict_refuses_incomplete_day():
+    hist = synthetic_history()
+    feats = build(hist)
+    with pytest.raises(ValueError):
+        model.predict_day(model.train(feats, feats.index.max()), feats, "2026-11-05")
+
+
+def test_recency_weights_halve_at_half_life():
+    until = pd.Timestamp("2026-11-01", tz="UTC")
+    idx = pd.DatetimeIndex([until - pd.Timedelta(days=90), until])
+    w = model.recency_weights(idx, until, 90)
+    assert w[0] == pytest.approx(0.5) and w[1] == pytest.approx(1.0)
+
+
+class FakeSession:
+    """Serves SMARD-shaped JSON: hourly data stops early, quarter hours continue."""
+
+    def __init__(self):
+        self.t0 = int(pd.Timestamp("2026-11-02", tz="UTC").timestamp() * 1000)
+
+    def get(self, url, headers=None, timeout=None):
+        hour, q = 3600_000, 900_000
+        if url.endswith("index_hour.json") or url.endswith("index_quarterhour.json"):
+            body = {"timestamps": [self.t0]}
+        elif "_hour_" in url:
+            body = {"series": [[self.t0, 10.0], [self.t0 + hour, None]]}
+        else:  # quarter hours for the 2nd hour, plus an incomplete 3rd hour
+            body = {"series": [[self.t0 + hour + i * q, 1.0 + i] for i in range(4)]
+                    + [[self.t0 + 2 * hour, 5.0]]}
+        return FakeResponse(body)
+
+
+class FakeResponse:
+    status_code = 200
+
+    def __init__(self, body):
+        self.body = body
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self.body
+
+
+def test_fetch_fills_missing_hours_from_complete_quarter_hours():
+    since = pd.Timestamp("2026-11-02", tz="UTC")
+    price = smard.fetch_series("price", since, FakeSession())   # mean of quarters
+    load = smard.fetch_series("load", since, FakeSession())     # sum of quarters
+    assert price.tolist() == [10.0, 2.5]
+    assert load.tolist() == [10.0, 10.0]
