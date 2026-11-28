@@ -1,9 +1,7 @@
 name: Long backtest
 
 on:
-  push:
-    branches: [backtest-10y]
-  workflow_dispatch:
+  workflow_dispatch:   # Actions tab -> Long backtest -> Run workflow (~35 min)
 
 jobs:
   fetch:
