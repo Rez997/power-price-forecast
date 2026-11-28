@@ -2,13 +2,11 @@ name: Daily forecast
 
 on:
   schedule:
-    # SMARD publishes tomorrow's wind/solar/load forecasts on the morning of D-1.
-    # Several tries so a late publication is still caught before the 12:00 auction;
-    # the first run that finds complete inputs writes the forecast, later ones skip it.
-    - cron: "15 7 * * *"
-    - cron: "15 8 * * *"
-    - cron: "15 9 * * *"
-    - cron: "15 14 * * *"   # after the auction: pulls today's results and scores yesterday
+    # SMARD publishes tomorrow's wind/solar forecasts some time after the 12:00 auction
+    # (not yet there at ~16:00 Berlin on D-1 when this was built), so the job checks
+    # every two hours; the first run that finds complete inputs writes the forecast and
+    # later runs skip it. Each run also pulls new prices and scores past forecasts.
+    - cron: "15 */2 * * *"
   workflow_dispatch:
 
 permissions:

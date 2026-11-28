@@ -52,6 +52,8 @@ def cmd_forecast(args) -> int:
         "time": pred.index.tz_convert(config.TZ).strftime("%Y-%m-%d %H:%M%z"),
         "forecast": pred.forecast.round(2).to_numpy(),
         "baseline": pred.baseline.round(2).to_numpy(),
+        # When the forecast was made, to tell pre-auction forecasts from late ones.
+        "generated_at": pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%dT%H:%MZ"),
     })
     config.FORECAST_DIR.mkdir(exist_ok=True)
     out.to_csv(forecast_path(day), index=False)

@@ -51,7 +51,9 @@ The notebook trained the model **once** on data before August 2026. The `pricefc
 3. **Forecast** – predicts the 24 hours of tomorrow (Europe/Berlin) and writes `forecasts/YYYY-MM-DD.csv` and `forecasts/latest.csv`.
 4. **Evaluate** – once the auction result is published, each forecast is scored against the actual price and the naive baseline in `forecasts/scores.csv`.
 
-A GitHub Actions workflow (`.github/workflows/daily-forecast.yml`) runs this every morning before the 12:00 auction and commits the results.
+A GitHub Actions workflow (`.github/workflows/daily-forecast.yml`) runs this every two hours and commits the results; the first run that finds complete inputs for tomorrow writes the forecast.
+
+> ⚠️ **Timing:** SMARD publishes the day-ahead wind/solar forecasts for day D only *after* the 12:00 auction on D-1. With SMARD alone, the forecast is therefore an honest model test (it never uses day D's price) but comes too late to trade on. `generated_at` in each forecast file records when it was made. Getting a pre-auction forecast needs another source for tomorrow's wind/solar (e.g. weather forecasts or ENTSO-E).
 
 ### Walk-forward backtest
 
