@@ -40,9 +40,16 @@ def energy_charts_price(bzn, start, end):
     frames, cur = [], start
     while cur < end:
         nxt = min(cur + pd.Timedelta(days=180), end)
-        r = requests.get("https://api.energy-charts.info/price", timeout=120, params={
-            "bzn": bzn, "start": cur.strftime("%Y-%m-%d"), "end": nxt.strftime("%Y-%m-%d")})
+        for attempt in range(8):  # the API rate-limits bursts (HTTP 429)
+            r = requests.get("https://api.energy-charts.info/price", timeout=120, params={
+                "bzn": bzn, "start": cur.strftime("%Y-%m-%d"), "end": nxt.strftime("%Y-%m-%d")})
+            if r.status_code != 429:
+                break
+            wait = int(r.headers.get("Retry-After", 0) or 0) or 30 * (attempt + 1)
+            print(f"  Energy-Charts 429, waiting {wait}s", flush=True)
+            time.sleep(wait)
         r.raise_for_status()
+        time.sleep(5)
         j = r.json()
         s = pd.Series(j["price"], index=pd.to_datetime(j["unix_seconds"], unit="s", utc=True), dtype=float)
         frames.append(s)
