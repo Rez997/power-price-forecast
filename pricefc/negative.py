@@ -42,9 +42,12 @@ def add_risk_features(feats: pd.DataFrame) -> pd.DataFrame:
     return f
 
 
-def train(feats: pd.DataFrame, until: pd.Timestamp, half_life_days=config.HALF_LIFE_DAYS):
+def train(feats: pd.DataFrame, until: pd.Timestamp, half_life_days=config.HALF_LIFE_DAYS,
+          window_days=None):
     f = add_risk_features(feats)
     d = f[f.index < until].dropna(subset=RISK_FEATURES + ["price"])
+    if window_days:
+        d = d[d.index >= until - pd.Timedelta(days=window_days)]
     w = recency_weights(d.index, until, half_life_days)
     models = {}
     y = (d.price < 0).astype(int)

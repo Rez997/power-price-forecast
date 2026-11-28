@@ -19,6 +19,9 @@ import requests
 from . import config
 
 BASE_URL = "https://www.smard.de/app/chart_data"
+# Quarter-hour data only matters since the 15-minute day-ahead products (Oct 2025);
+# skipping older quarter-hour blocks keeps long back-fills fast.
+QUARTERHOUR_FROM = pd.Timestamp("2025-09-01", tz="UTC")
 HEADERS = {"User-Agent": "power-price-forecast"}
 
 
@@ -70,7 +73,9 @@ def fetch_series(name: str, since: pd.Timestamp, session=None) -> pd.Series:
     session = session or requests.Session()
     since_ms = int(since.tz_convert("UTC").timestamp() * 1000)
     hourly = _fetch_resolution(filter_id, region, "hour", since_ms, session)
-    quarter = _fetch_resolution(filter_id, region, "quarterhour", since_ms, session)
+    q_since = max(since.tz_convert("UTC"), QUARTERHOUR_FROM)
+    quarter = _fetch_resolution(filter_id, region, "quarterhour",
+                                int(q_since.timestamp() * 1000), session)
     from_quarters = quarters_to_hours(quarter, how)
     return hourly.combine_first(from_quarters).rename(name)
 
