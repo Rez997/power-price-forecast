@@ -133,12 +133,14 @@ def cmd_daily(args) -> int:
     cmd_update(args)
     cmd_evaluate(args)
     day = args.day or _tomorrow()
-    if not early_path(day).exists():
-        args.force, args.offline = False, False
-        try:
+    try:  # keep weather current every run (first run back-fills the archive)
+        from . import weather
+        weather.update(data.load_history().index.min())
+        if not early_path(day).exists():
+            args.force, args.offline = False, True
             cmd_early(args)
-        except Exception as e:  # a weather outage must not stop the SMARD forecast
-            print(f"early forecast failed: {type(e).__name__}: {e}")
+    except Exception as e:  # a weather outage must not stop the SMARD forecast
+        print(f"early forecast failed: {type(e).__name__}: {e}")
     if forecast_path(day).exists():
         # Keep the first forecast of the day: later runs may see post-auction data.
         print(f"forecast for {day} already exists, not overwriting")
