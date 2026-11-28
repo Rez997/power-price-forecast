@@ -92,6 +92,42 @@ python -m pricefc backtest --start 2025-11-01 --end 2026-11-01
 
 ---
 
+## ⚡ Supply, Demand & Negative-Price Risk
+
+Every forecast file also contains, for each hour of the next day:
+
+| Column | Meaning |
+|---|---|
+| `load_mw` | forecast demand (grid load) |
+| `wind_on_mw`, `wind_off_mw`, `solar_mw`, `renewables_mw` | forecast renewable supply |
+| `residual_load_mw` | demand − wind − solar = what conventional plants must cover (negative = renewable surplus) |
+| `p_negative` | probability that the hour clears below 0 €/MWh |
+| `price_p10`, `price_p90` | 10 % / 90 % price quantiles. For risky hours `price_p10` shows how deep the price could go |
+
+In `forecasts/early/` supply comes from Open-Meteo weather (pre-auction); in `forecasts/` from the TSO forecasts.
+
+**Limit:** the EPEX order book (bid/ask curves) is not public, so "supply and demand" here are the physical forecasts, not the auction curves. How *deep* a negative price goes is harder to predict than *whether* it goes negative, because extreme dips (e.g. −499 €/MWh) are rare.
+
+### Backtest (walk-forward, Nov 2025 – Oct 2026, retrained weekly)
+
+462 of 8,760 hours were negative (5.3 %).
+
+| Threshold | Flagged hours | Negative hours caught | Flagged hours that were negative |
+|---|---|---|---|
+| p ≥ 0.3 | 584 | 88 % | 70 % |
+| **p ≥ 0.5** | **511** | **84 %** | **76 %** |
+| p ≥ 0.7 | 445 | 79 % | 82 % |
+
+ROC AUC 0.99. The price range contains the actual price in 72 % of hours (target 80 %); the actual price is below `price_p10` in 11 % of hours (target 10 %).
+
+Example – Sunday 7 June 2026 (10 negative hours): 9 hours flagged with p ≥ 0.5, all 9 negative; lowest actual −44.7, lowest `price_p10` −60.0.
+
+```bash
+python tools/backtest_negative.py --start 2025-11-01 --end 2026-11-01
+```
+
+---
+
 ## 🧠 Key Insight: Residual Load
 
 **Residual load = grid load − wind − solar**
@@ -171,7 +207,7 @@ power-price-forecast/
 - ~~Single test window~~ → walk-forward backtest over a full year (done).
 - **No fuel prices.** Adding TTF gas and EU ETS CO₂ prices should explain the price level shift seen in v1.
 - **No cross-border flows** or neighbouring market prices.
-- **Negative prices and extreme spikes** are still hard to predict. Next: separate evaluation for these hours.
+- **Negative prices:** occurrence is well predicted (see above); depth and extreme spikes remain hard.
 - **15-minute products:** the day-ahead market moved to 15-minute resolution, and the model could be extended accordingly.
 - Hyperparameters were not tuned.
 - ~~Automation~~ → daily GitHub Actions pipeline (done).
