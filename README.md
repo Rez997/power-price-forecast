@@ -51,9 +51,27 @@ The notebook trained the model **once** on data before August 2026. The `pricefc
 3. **Forecast** – predicts the 24 hours of tomorrow (Europe/Berlin) and writes `forecasts/YYYY-MM-DD.csv` and `forecasts/latest.csv`.
 4. **Evaluate** – once the auction result is published, each forecast is scored against the actual price and the naive baseline in `forecasts/scores.csv`.
 
-A GitHub Actions workflow (`.github/workflows/daily-forecast.yml`) runs this every two hours and commits the results; the first run that finds complete inputs for tomorrow writes the forecast.
+A GitHub Actions workflow (`.github/workflows/daily-forecast.yml`) runs this every two hours and commits the results.
 
-> ⚠️ **Timing:** SMARD publishes the day-ahead wind/solar forecasts for day D only *after* the 12:00 auction on D-1. With SMARD alone, the forecast is therefore an honest model test (it never uses day D's price) but comes too late to trade on. `generated_at` in each forecast file records when it was made. Getting a pre-auction forecast needs another source for tomorrow's wind/solar (e.g. weather forecasts or ENTSO-E).
+### Two forecasts per day
+
+| Forecast | Wind/solar input | Made | Folder |
+|---|---|---|---|
+| **Early (tradable)** | Open-Meteo weather forecasts mapped to generation | before the 12:00 auction on D-1 | `forecasts/early/` |
+| Late (reference) | official TSO day-ahead forecasts from SMARD | after the auction, when SMARD publishes them | `forecasts/` |
+
+Why two: SMARD (and Energy-Charts, which carries the same TSO data) publishes tomorrow's wind/solar forecasts only **after** the auction. Open-Meteo has the weather for tomorrow at any time. A model learns the mapping weather → wind/solar generation from the past, and its output feeds the same v3 price model. If SMARD's load forecast for tomorrow is not out yet, last week's load is used and the file says so (`load_from_last_week`).
+
+### Data source comparison (live check, 28 Nov 2026, `tools/compare_sources.py`)
+
+| | SMARD | Energy-Charts | aWATTar | Open-Meteo |
+|---|---|---|---|---|
+| Day-ahead prices | ✅ | identical to SMARD | identical to SMARD | – |
+| Wind/solar/load forecast | ✅ TSO | identical to SMARD | – | weather only |
+| Tomorrow's wind/solar at 16:00 D-1 | ❌ | ❌ | – | ✅ (D+1 and D+2) |
+| Key needed | no | no | no | no |
+
+Walk-forward backtest 1 Aug – 28 Nov 2026: **MAE 21.5** with SMARD TSO forecasts (after auction) vs. **25.7** with Open-Meteo (before auction), baseline 40.8.
 
 ### Walk-forward backtest
 
@@ -124,7 +142,8 @@ Target: `price − price_lag_24` → prediction = `price_lag_24 + model output`
 ```bash
 pip install -r requirements.txt
 
-python -m pricefc daily       # update data + score past forecasts + forecast tomorrow
+python -m pricefc daily       # update data + score past forecasts + both forecasts for tomorrow
+python -m pricefc early       # only the pre-auction forecast (Open-Meteo wind/solar)
 python -m pricefc update      # only pull new data from SMARD
 python -m pricefc forecast --day 2026-11-01   # forecast a specific day
 python -m pytest -q tests     # tests

@@ -17,7 +17,7 @@ jobs:
       - run: pip install -r requirements.txt pytest
       - run: python -m pytest -q tests
 
-  smard-live:
+  live-data:
     # Checks that the SMARD API still answers and the pipeline runs end to end.
     # Nothing is committed from here.
     runs-on: ubuntu-latest
@@ -31,4 +31,6 @@ jobs:
       - run: python -m pricefc update
       - run: python -m pricefc evaluate
       - run: python -m pricefc forecast --allow-missing
+      - run: python -m pricefc early --force   # live Open-Meteo path, back-fills weather
+      - run: cat forecasts/early/latest.csv
       - run: tail -n 30 data/history.csv

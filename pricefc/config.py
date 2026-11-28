@@ -7,6 +7,10 @@ DATA_DIR = ROOT / "data"
 HISTORY_FILE = DATA_DIR / "history.csv"
 FORECAST_DIR = ROOT / "forecasts"
 SCORES_FILE = FORECAST_DIR / "scores.csv"
+WEATHER_FILE = DATA_DIR / "weather.csv"
+# Pre-auction forecasts (wind/solar from Open-Meteo weather), made before 12:00 on D-1
+EARLY_DIR = FORECAST_DIR / "early"
+AUCTION_CLOSE_HOUR = 12  # Europe/Berlin
 
 TZ = "Europe/Berlin"
 
