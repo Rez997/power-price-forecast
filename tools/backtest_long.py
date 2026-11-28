@@ -165,30 +165,74 @@ def early_part(hist):
     return pd.concat(out).dropna(subset=["actual"])
 
 
-def main():
+def load_long() -> pd.DataFrame:
+    h = pd.read_csv("history_long.csv", index_col=0)
+    h.index = pd.to_datetime(h.index, utc=True)
+    return h
+
+
+def cmd_fetch():
+    long_history()
+    Path("fetch_log.md").write_text("\n".join(OUT))
+
+
+def cmd_year(year: int):
+    hist = load_long()
+    feats = build(hist)
+    last = str(hist.price.last_valid_index().tz_convert(config.TZ).date())
+    start, end = f"{year}-01-01", min(f"{year + 1}-01-01", last)
+    t0 = time.time()
+    p = walk(feats, start, end)
+    p.to_csv(f"pred_{year}.csv")
+    print(f"{year}: {len(p)} hours in {(time.time() - t0) / 60:.1f} min")
+
+
+def cmd_early():
+    e = early_part(load_long())
+    e.to_csv("pred_early.csv")
+    Path("early_log.md").write_text("\n".join(OUT))
+
+
+def _read(path):
+    d = pd.read_csv(path, index_col=0)
+    d.index = pd.to_datetime(d.index, utc=True)
+    return d
+
+
+def cmd_report():
     say("# 10-year walk-forward backtest\n")
     say(f"Retrained every {RETRAIN_EVERY} days on the previous {WINDOW_DAYS // 365} years "
-        f"(recency half-life {config.HALF_LIFE_DAYS} days). Prices before 2018-10-01 are DE-AT-LU.\n")
-    hist = long_history()
-    feats = build(hist)
-    t0 = time.time()
-    p = walk(feats, TEST_START, str(hist.price.last_valid_index().tz_convert(config.TZ).date()))
-    say(f"\nMain + negative-price walk-forward: {len(p)} hours in {(time.time() - t0) / 60:.0f} min\n")
+        f"(recency half-life {config.HALF_LIFE_DAYS} days). Prices before 2018-10-01 are DE-AT-LU "
+        "(from Energy-Charts), after that DE-LU (SMARD).\n")
+    for log in ["fetch_log.md"]:
+        if Path(log).exists():
+            say(Path(log).read_text() + "\n")
+    files = sorted(Path(".").glob("pred_[0-9]*.csv"))
+    p = pd.concat([_read(f) for f in files]).sort_index()
     say("## Main model (TSO forecasts) and negative-price risk, per year\n")
     say(fmt(yearly(p)))
     tot_m = (p.forecast - p.actual).abs().mean()
     tot_b = (p.baseline - p.actual).abs().mean()
-    say(f"\n**All years:** MAE model {tot_m:.1f}, baseline {tot_b:.1f} "
+    say(f"\n**All years ({len(p)} hours):** MAE model {tot_m:.1f}, baseline {tot_b:.1f} "
         f"({100 * (1 - tot_m / tot_b):.0f}% better).")
-    p.to_csv("predictions_10y.csv")
-    try:
-        e = early_part(hist)
+    if Path("pred_early.csv").exists():
+        if Path("early_log.md").exists():
+            say(Path("early_log.md").read_text())
         say("\n## Early version (Open-Meteo wind/solar, pre-auction), per year\n")
-        say(fmt(yearly(e, with_risk=False)))
-    except Exception:
-        say("\nEarly version FAILED:\n```\n" + traceback.format_exc()[-1500:] + "\n```")
+        say(fmt(yearly(_read("pred_early.csv"), with_risk=False)))
+    else:
+        say("\nEarly version: no result (job failed).")
+    p.to_csv("predictions_10y.csv")
     Path("backtest_10y.md").write_text("\n".join(OUT))
 
 
 if __name__ == "__main__":
-    main()
+    cmd = sys.argv[1]
+    if cmd == "fetch":
+        cmd_fetch()
+    elif cmd == "year":
+        cmd_year(int(sys.argv[2]))
+    elif cmd == "early":
+        cmd_early()
+    elif cmd == "report":
+        cmd_report()
