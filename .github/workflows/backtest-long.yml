@@ -1,0 +1,82 @@
+name: Long backtest
+
+on:
+  workflow_dispatch:   # Actions tab -> Long backtest -> Run workflow (~35 min)
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - run: python tools/backtest_long.py fetch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: history
+          path: |
+            history_long.csv
+            fetch_log.md
+
+  year:
+    # One job per year, in parallel; each finished job is visible progress.
+    needs: fetch
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        year: [2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with: {name: history}
+      - run: python tools/backtest_long.py year ${{ matrix.year }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pred-${{ matrix.year }}
+          path: pred_${{ matrix.year }}.csv
+
+  early:
+    needs: fetch
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with: {name: history}
+      - run: python tools/backtest_long.py early
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pred-early
+          path: |
+            pred_early.csv
+            early_log.md
+
+  report:
+    needs: [year, early]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with: {merge-multiple: true}
+      - run: python tools/backtest_long.py report
+      - run: cat backtest_10y.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backtest-10y
+          path: |
+            backtest_10y.md
+            predictions_10y.csv

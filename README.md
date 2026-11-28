@@ -92,6 +92,12 @@ python -m pricefc backtest --start 2025-11-01 --end 2026-11-01
 
 ---
 
+## 📅 10-Year Backtest (2016 – 2026)
+
+Walk-forward, retrained weekly on the previous 3 years. Over 95,544 hours: **MAE 11.2 €/MWh vs. 22.1 for the baseline (49 % better)**, between 41 % and 58 % better in every single year, including the 2022 gas crisis. The pre-auction Open-Meteo version (2023 – 2026, limited by the weather-forecast archive) is 35 – 46 % better than the baseline. Full per-year table: [`docs/backtest_10y.md`](docs/backtest_10y.md).
+
+---
+
 ## ⚡ Supply, Demand & Negative-Price Risk
 
 Every forecast file also contains, for each hour of the next day:
