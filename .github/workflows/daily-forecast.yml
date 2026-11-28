@@ -1,0 +1,41 @@
+name: Daily forecast
+
+on:
+  schedule:
+    # SMARD publishes tomorrow's wind/solar forecasts some time after the 12:00 auction
+    # (not yet there at ~16:00 Berlin on D-1 when this was built), so the job checks
+    # every two hours; the first run that finds complete inputs writes the forecast and
+    # later runs skip it. Each run also pulls new prices and scores past forecasts.
+    - cron: "15 */2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-forecast
+  cancel-in-progress: false
+
+jobs:
+  forecast:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Update data, score past forecasts, retrain and forecast tomorrow
+        run: python -m pricefc daily
+      - name: Commit results
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/history.csv forecasts/
+          if git diff --cached --quiet; then
+            echo "nothing to commit"
+          else
+            git commit -m "Daily data update and forecast ($(date -u +%Y-%m-%d))"
+            git push
+          fi

@@ -1,0 +1,6 @@
+pandas>=2.1
+numpy
+lightgbm>=4.0
+scikit-learn
+requests
+matplotlib
