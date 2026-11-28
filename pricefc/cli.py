@@ -13,7 +13,7 @@ import sys
 
 import pandas as pd
 
-from . import backtest, config, data, model
+from . import backtest, config, data, model, negative
 from .features import build
 
 
@@ -47,10 +47,16 @@ def _run_forecast(history, day, out_dir, extra=None, allow_missing=False) -> int
     except ValueError as e:
         print(f"no forecast: {e}")
         return 0 if allow_missing else 1
+    risk = negative.predict(negative.train(feats, start), feats, pred.index)
+    sd = negative.supply_demand(feats, pred.index)
     out = pd.DataFrame({
         "time": pred.index.tz_convert(config.TZ).strftime("%Y-%m-%d %H:%M%z"),
         "forecast": pred.forecast.round(2).to_numpy(),
         "baseline": pred.baseline.round(2).to_numpy(),
+        "p_negative": risk.p_negative.round(3).to_numpy(),
+        "price_p10": risk.price_p10.round(2).to_numpy(),
+        "price_p90": risk.price_p90.round(2).to_numpy(),
+        **{c: sd[c].round(0).to_numpy() for c in sd},
         # When the forecast was made, to tell pre-auction forecasts from late ones.
         "generated_at": pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%dT%H:%MZ"),
         **(extra or {}),
@@ -60,6 +66,11 @@ def _run_forecast(history, day, out_dir, extra=None, allow_missing=False) -> int
     out.to_csv(out_dir / "latest.csv", index=False)
     print(f"{out_dir.name} forecast for {day}: mean {out.forecast.mean():.2f} EUR/MWh, "
           f"min {out.forecast.min():.2f}, max {out.forecast.max():.2f}")
+    risky = out[out.p_negative >= 0.5]
+    if len(risky):
+        print(f"  negative price likely in {len(risky)} hours "
+              f"({risky.time.str[11:16].iloc[0]}–{risky.time.str[11:16].iloc[-1]}), "
+              f"p10 down to {risky.price_p10.min():.2f} EUR/MWh")
     return 0
 
 
@@ -93,6 +104,19 @@ def cmd_early(args) -> int:
                          allow_missing=True)
 
 
+def _negative_scores(f: pd.DataFrame, actual: pd.Series) -> dict:
+    if "p_negative" not in f:
+        return {}
+    neg = actual < 0
+    flag = f.p_negative >= 0.5
+    return {
+        "negative_hours": int(neg.sum()),
+        "flagged_hours": int(flag.sum()),
+        "caught_hours": int((neg & flag).sum()),
+        "inside_p10_p90": round(float(((actual >= f.price_p10) & (actual <= f.price_p90)).mean()), 2),
+    }
+
+
 def _evaluate_dir(history, folder, scores_file) -> None:
     scored = set()
     if scores_file.exists():
@@ -111,6 +135,7 @@ def _evaluate_dir(history, folder, scores_file) -> None:
             "date": day,
             "mae_model": round((f.forecast - actual).abs().mean(), 2),
             "mae_baseline": round((f.baseline - actual).abs().mean(), 2),
+            **_negative_scores(f, actual),
         })
     if rows:
         new = pd.DataFrame(rows)

@@ -100,3 +100,31 @@ def test_fetch_fills_missing_hours_from_complete_quarter_hours():
     load = smard.fetch_series("load", since, FakeSession())     # sum of quarters
     assert price.tolist() == [10.0, 2.5]
     assert load.tolist() == [10.0, 10.0]
+
+
+def test_negative_risk_model_flags_low_residual_load_hours():
+    from pricefc import negative
+    hist = synthetic_history()
+    hist["price"] -= hist.price.quantile(0.1)  # about 10 % negative hours
+    feats = build(hist)
+    start, end = model.day_bounds("2026-10-30")
+    idx = feats.index[(feats.index >= start) & (feats.index < end)]
+    risk = negative.predict(negative.train(feats, start), feats, idx)
+    assert risk.p_negative.between(0, 1).all()
+    assert (risk.price_p10 <= risk.price_p90).all()
+    actual_neg = feats.price.reindex(idx) < 0
+    assert (feats.price < 0).any()
+    if actual_neg.any() and (~actual_neg).any():
+        assert risk.p_negative[actual_neg].mean() > risk.p_negative[~actual_neg].mean()
+    sd = negative.supply_demand(feats, idx)
+    assert np.allclose(sd.residual_load_mw, sd.load_mw - sd.renewables_mw)
+
+
+def test_negative_risk_model_without_any_negative_history():
+    from pricefc import negative
+    feats = build(synthetic_history())
+    assert not (feats.price < 0).any()
+    start, end = model.day_bounds("2026-10-30")
+    idx = feats.index[(feats.index >= start) & (feats.index < end)]
+    risk = negative.predict(negative.train(feats, start), feats, idx)
+    assert (risk.p_negative == 0).all()
