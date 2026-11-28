@@ -3,6 +3,7 @@
     python -m pricefc update      # pull the latest data from SMARD into data/history.csv
     python -m pricefc forecast    # retrain and forecast tomorrow (Europe/Berlin)
     python -m pricefc early       # pre-auction forecast with Open-Meteo wind/solar
+    python -m pricefc notify --test   # send a test message + latest forecast to Telegram
     python -m pricefc evaluate    # score past forecasts once actual prices are known
     python -m pricefc daily       # update + evaluate + forecast (what the scheduled job runs)
     python -m pricefc backtest --start 2026-08-01 --end 2026-11-01
@@ -169,9 +170,47 @@ def cmd_daily(args) -> int:
     if forecast_path(day).exists():
         # Keep the first forecast of the day: later runs may see post-auction data.
         print(f"forecast for {day} already exists, not overwriting")
-        return 0
-    args.allow_missing = True
-    return cmd_forecast(args)
+        rc = 0
+    else:
+        args.allow_missing = True
+        rc = cmd_forecast(args)
+    _notify_once(day)
+    return rc
+
+
+def _notify_once(day: str) -> None:
+    """Send the day's forecast to Telegram once: the early one, or the late one if no early exists."""
+    from . import notify
+    if notify.already_sent(day) or not notify.credentials():
+        return
+    path, early = early_path(day), True
+    if not path.exists():
+        path, early = forecast_path(day), False
+    if not path.exists():
+        return
+    try:
+        if notify.send_forecast(path, day, early):
+            notify.mark_sent(day)
+    except Exception as e:  # a messaging problem must not fail the forecast job
+        print(f"Telegram failed: {type(e).__name__}: {e}")
+
+
+def cmd_notify(args) -> int:
+    from . import notify
+    if args.test:
+        notify.send_test()
+    day = args.day
+    if not day:
+        files = sorted(config.EARLY_DIR.glob("????-??-??.csv")) or sorted(config.FORECAST_DIR.glob("????-??-??.csv"))
+        if not files:
+            print("no forecast file to send")
+            return 0
+        day = files[-1].stem
+    path, early = early_path(day), True
+    if not path.exists():
+        path, early = forecast_path(day), False
+    notify.send_forecast(path, day, early)
+    return 0
 
 
 def cmd_backtest(args) -> None:
@@ -197,6 +236,9 @@ def main(argv=None) -> int:
     e.add_argument("--force", action="store_true", help="run even after the auction closed")
     e.add_argument("--offline", action="store_true", help="use data/weather.csv as is")
     sub.add_parser("evaluate")
+    n = sub.add_parser("notify", help="send a forecast to Telegram (manual / test)")
+    n.add_argument("--day", help="local date YYYY-MM-DD (default: latest forecast)")
+    n.add_argument("--test", action="store_true", help="send a connection test message first")
     d = sub.add_parser("daily")
     d.add_argument("--day", help=argparse.SUPPRESS)
     b = sub.add_parser("backtest")
@@ -207,7 +249,7 @@ def main(argv=None) -> int:
                    help="recency half-life in days (0 = no weighting)")
     b.add_argument("--fixed", action="store_true", help="train once, never retrain")
     args = p.parse_args(argv)
-    handler = {"update": cmd_update, "forecast": cmd_forecast, "early": cmd_early, "evaluate": cmd_evaluate,
+    handler = {"update": cmd_update, "forecast": cmd_forecast, "early": cmd_early, "notify": cmd_notify, "evaluate": cmd_evaluate,
                "daily": cmd_daily, "backtest": cmd_backtest}[args.cmd]
     return handler(args) or 0
 
