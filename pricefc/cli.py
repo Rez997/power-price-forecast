@@ -2,6 +2,7 @@
 
     python -m pricefc update      # pull the latest data from SMARD into data/history.csv
     python -m pricefc forecast    # retrain and forecast tomorrow (Europe/Berlin)
+    python -m pricefc early       # pre-auction forecast with Open-Meteo wind/solar
     python -m pricefc evaluate    # score past forecasts once actual prices are known
     python -m pricefc daily       # update + evaluate + forecast (what the scheduled job runs)
     python -m pricefc backtest --start 2026-08-01 --end 2026-11-01
@@ -37,9 +38,7 @@ def forecast_path(day: str):
     return config.FORECAST_DIR / f"{day}.csv"
 
 
-def cmd_forecast(args) -> int:
-    day = args.day or _tomorrow()
-    history = data.load_history()
+def _run_forecast(history, day, out_dir, extra=None, allow_missing=False) -> int:
     feats = build(history)
     start, _ = model.day_bounds(day)
     fitted = model.train(feats, start)
@@ -47,29 +46,59 @@ def cmd_forecast(args) -> int:
         pred = model.predict_day(fitted, feats, day)
     except ValueError as e:
         print(f"no forecast: {e}")
-        return 0 if args.allow_missing else 1
+        return 0 if allow_missing else 1
     out = pd.DataFrame({
         "time": pred.index.tz_convert(config.TZ).strftime("%Y-%m-%d %H:%M%z"),
         "forecast": pred.forecast.round(2).to_numpy(),
         "baseline": pred.baseline.round(2).to_numpy(),
         # When the forecast was made, to tell pre-auction forecasts from late ones.
         "generated_at": pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%dT%H:%MZ"),
+        **(extra or {}),
     })
-    config.FORECAST_DIR.mkdir(exist_ok=True)
-    out.to_csv(forecast_path(day), index=False)
-    out.to_csv(config.FORECAST_DIR / "latest.csv", index=False)
-    print(f"forecast for {day}: mean {out.forecast.mean():.2f} EUR/MWh, "
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out.to_csv(out_dir / f"{day}.csv", index=False)
+    out.to_csv(out_dir / "latest.csv", index=False)
+    print(f"{out_dir.name} forecast for {day}: mean {out.forecast.mean():.2f} EUR/MWh, "
           f"min {out.forecast.min():.2f}, max {out.forecast.max():.2f}")
     return 0
 
 
-def cmd_evaluate(args) -> None:
+def cmd_forecast(args) -> int:
+    day = args.day or _tomorrow()
+    return _run_forecast(data.load_history(), day, config.FORECAST_DIR,
+                         allow_missing=args.allow_missing)
+
+
+def early_path(day: str):
+    return config.EARLY_DIR / f"{day}.csv"
+
+
+def cmd_early(args) -> int:
+    """Pre-auction forecast: wind/solar for tomorrow from Open-Meteo weather forecasts."""
+    from . import weather
+    day = args.day or _tomorrow()
+    now = pd.Timestamp.now(tz=config.TZ)
+    close = (pd.Timestamp(day) - pd.Timedelta(days=1)).tz_localize(config.TZ) \
+        + pd.Timedelta(hours=config.AUCTION_CLOSE_HOUR)
+    if now >= close and not args.force:
+        print(f"too late for a pre-auction forecast of {day} (auction closed {close}); skipping")
+        return 0
     history = data.load_history()
+    w = weather.update(history.index.min()) if not args.offline else weather.load()
+    inputs, load_fallback = weather.early_inputs(history, w, day)
+    if load_fallback:
+        print("SMARD load forecast for the day is not published yet; using last week's load")
+    return _run_forecast(inputs, day, config.EARLY_DIR,
+                         extra={"load_from_last_week": load_fallback},
+                         allow_missing=True)
+
+
+def _evaluate_dir(history, folder, scores_file) -> None:
     scored = set()
-    if config.SCORES_FILE.exists():
-        scored = set(pd.read_csv(config.SCORES_FILE).date.astype(str))
+    if scores_file.exists():
+        scored = set(pd.read_csv(scores_file).date.astype(str))
     rows = []
-    for path in sorted(config.FORECAST_DIR.glob("????-??-??.csv")):
+    for path in sorted(folder.glob("????-??-??.csv")):
         day = path.stem
         if day in scored:
             continue
@@ -85,19 +114,31 @@ def cmd_evaluate(args) -> None:
         })
     if rows:
         new = pd.DataFrame(rows)
-        old = pd.read_csv(config.SCORES_FILE) if config.SCORES_FILE.exists() else None
+        old = pd.read_csv(scores_file) if scores_file.exists() else None
         all_scores = pd.concat([old, new]) if old is not None else new
-        all_scores.sort_values("date").to_csv(config.SCORES_FILE, index=False)
+        all_scores.sort_values("date").to_csv(scores_file, index=False)
         for r in rows:
-            print(f"scored {r['date']}: model {r['mae_model']}, baseline {r['mae_baseline']}")
+            print(f"{folder.name}: scored {r['date']}: model {r['mae_model']}, baseline {r['mae_baseline']}")
     else:
-        print("nothing new to score")
+        print(f"{folder.name}: nothing new to score")
+
+
+def cmd_evaluate(args) -> None:
+    history = data.load_history()
+    _evaluate_dir(history, config.FORECAST_DIR, config.SCORES_FILE)
+    _evaluate_dir(history, config.EARLY_DIR, config.EARLY_DIR / "scores.csv")
 
 
 def cmd_daily(args) -> int:
     cmd_update(args)
     cmd_evaluate(args)
     day = args.day or _tomorrow()
+    if not early_path(day).exists():
+        args.force, args.offline = False, False
+        try:
+            cmd_early(args)
+        except Exception as e:  # a weather outage must not stop the SMARD forecast
+            print(f"early forecast failed: {type(e).__name__}: {e}")
     if forecast_path(day).exists():
         # Keep the first forecast of the day: later runs may see post-auction data.
         print(f"forecast for {day} already exists, not overwriting")
@@ -124,6 +165,10 @@ def main(argv=None) -> int:
     f.add_argument("--day", help="local date YYYY-MM-DD (default: tomorrow)")
     f.add_argument("--allow-missing", action="store_true",
                    help="exit 0 if tomorrow's inputs are not published yet")
+    e = sub.add_parser("early")
+    e.add_argument("--day", help="local date YYYY-MM-DD (default: tomorrow)")
+    e.add_argument("--force", action="store_true", help="run even after the auction closed")
+    e.add_argument("--offline", action="store_true", help="use data/weather.csv as is")
     sub.add_parser("evaluate")
     d = sub.add_parser("daily")
     d.add_argument("--day", help=argparse.SUPPRESS)
@@ -135,7 +180,7 @@ def main(argv=None) -> int:
                    help="recency half-life in days (0 = no weighting)")
     b.add_argument("--fixed", action="store_true", help="train once, never retrain")
     args = p.parse_args(argv)
-    handler = {"update": cmd_update, "forecast": cmd_forecast, "evaluate": cmd_evaluate,
+    handler = {"update": cmd_update, "forecast": cmd_forecast, "early": cmd_early, "evaluate": cmd_evaluate,
                "daily": cmd_daily, "backtest": cmd_backtest}[args.cmd]
     return handler(args) or 0
 
