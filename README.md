@@ -92,6 +92,12 @@ python -m pricefc backtest --start 2025-11-01 --end 2026-11-01
 
 ---
 
+## 📲 Telegram
+
+Once a day, as soon as the pre-auction forecast is ready, the job sends a Telegram message: average, minimum and maximum price, the hours at risk of a negative price, and peak residual load, plus a chart and the CSV. Add two repository secrets (Settings → Secrets and variables → Actions): `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`. Without them the step is skipped. To test: Actions → *Telegram test* → Run workflow.
+
+---
+
 ## 📅 10-Year Backtest (2016 – 2026)
 
 Walk-forward, retrained weekly on the previous 3 years. Over 95,544 hours: **MAE 11.2 €/MWh vs. 22.1 for the baseline (49 % better)**, between 41 % and 58 % better in every single year, including the 2022 gas crisis. The pre-auction Open-Meteo version (2023 – 2026, limited by the weather-forecast archive) is 35 – 46 % better than the baseline. Full per-year table: [`docs/backtest_10y.md`](docs/backtest_10y.md).
