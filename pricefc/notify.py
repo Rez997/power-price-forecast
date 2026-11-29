@@ -14,6 +14,7 @@ import requests
 from . import config
 
 SENT_FILE = config.FORECAST_DIR / "telegram_sent.txt"
+RESULTS_SENT_FILE = config.FORECAST_DIR / "telegram_results_sent.txt"
 API = "https://api.telegram.org/bot{token}/{method}"
 FA_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
 
@@ -24,14 +25,20 @@ def credentials():
     return (token, chat) if token and chat else None
 
 
-def already_sent(day: str) -> bool:
-    return SENT_FILE.exists() and day in SENT_FILE.read_text().split()
+def already_sent(day: str, file=None) -> bool:
+    file = file or SENT_FILE
+    return file.exists() and day in file.read_text().split()
 
 
-def mark_sent(day: str) -> None:
-    SENT_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with SENT_FILE.open("a") as f:
+def mark_sent(day: str, file=None) -> None:
+    file = file or SENT_FILE
+    file.parent.mkdir(parents=True, exist_ok=True)
+    with file.open("a") as f:
         f.write(day + "\n")
+
+
+def sent_days() -> list:
+    return SENT_FILE.read_text().split() if SENT_FILE.exists() else []
 
 
 def _fa(x, digits=1) -> str:
@@ -94,6 +101,117 @@ def chart(f: pd.DataFrame, day: str) -> bytes:
     fig.savefig(buf, format="png")
     plt.close(fig)
     return buf.getvalue()
+
+
+def accuracy(f: pd.DataFrame, actual) -> dict:
+    """Scores of a forecast against the actual prices (same order as f)."""
+    a = pd.Series(list(actual), index=f.index, dtype=float)
+    err = f.forecast - a
+    level = a.abs().mean()
+    out = {
+        "mae": float(err.abs().mean()),
+        "mae_baseline": float((f.baseline - a).abs().mean()),
+        "mae_pct": float(100 * err.abs().mean() / level) if level else float("nan"),
+        "mean_fc": float(f.forecast.mean()), "mean_actual": float(a.mean()),
+        "within_10pct": int((err.abs() <= 0.1 * a.abs().clip(lower=10)).sum()),
+        "hours": len(f),
+        "worst_i": int(err.abs().idxmax()),
+        "min_i": int(a.idxmin()), "max_i": int(a.idxmax()),
+    }
+    out["mean_diff_pct"] = 100 * (out["mean_fc"] - out["mean_actual"]) / abs(out["mean_actual"]) \
+        if out["mean_actual"] else float("nan")
+    if {"price_p10", "price_p90"} <= set(f.columns):
+        out["inside_range"] = int(((a >= f.price_p10) & (a <= f.price_p90)).sum())
+    if "p_negative" in f:
+        neg, flag = a < 0, f.p_negative >= 0.5
+        out["negative_hours"], out["negative_caught"] = int(neg.sum()), int((neg & flag).sum())
+        out["false_alarms"] = int((flag & ~neg).sum())
+    return out
+
+
+def _signed(x, digits=1) -> str:
+    return ("+" if x > 0 else "−" if x < 0 else "") + _fa(abs(x), digits)
+
+
+def _grade(pct: float) -> str:
+    if pct <= 7:
+        return "🟢 خیلی دقیق"
+    if pct <= 15:
+        return "🟢 دقیق"
+    if pct <= 25:
+        return "🟡 قابل قبول"
+    return "🔴 ضعیف"
+
+
+def result_summary(f: pd.DataFrame, actual, day: str, early: bool) -> str:
+    s = accuracy(f, actual)
+    a = list(actual)
+    kind = "زودهنگام (قبل از حراج)" if early else "مرجع"
+    n = lambda k: str(k).translate(FA_DIGITS)
+    better = 100 * (1 - s["mae"] / s["mae_baseline"]) if s["mae_baseline"] else float("nan")
+    w = s["worst_i"]
+    lines = [f"📊 نتیجهٔ پیش‌بینی {day.translate(FA_DIGITS)} در برابر قیمت واقعی بازار",
+             f"نسخه: {kind}", "",
+             f"{_grade(s['mae_pct'])}: اختلاف متوسط هر ساعت {_fa(s['mae'])} €/MWh "
+             f"({_fa(s['mae_pct'])}٪ قیمت متوسط)",
+             f"میانگین روز: پیش‌بینی {_fa(s['mean_fc'])} | واقعی {_fa(s['mean_actual'])} "
+             f"({_signed(s['mean_diff_pct'])}٪)",
+             f"کمترین واقعی: {_fa(a[s['min_i']])} (ساعت {_hour(f.time[s['min_i']])}) | "
+             f"بیشترین واقعی: {_fa(a[s['max_i']])} (ساعت {_hour(f.time[s['max_i']])})",
+             f"ساعت‌های با اختلاف کمتر از ۱۰٪: {n(s['within_10pct'])} از {n(s['hours'])}",
+             f"بزرگ‌ترین اختلاف: ساعت {_hour(f.time[w])}، پیش‌بینی {_fa(f.forecast[w])} و واقعی {_fa(a[w])}"]
+    if "inside_range" in s:
+        lines.append(f"قیمت واقعی داخل بازهٔ p10–p90: {n(s['inside_range'])} از {n(s['hours'])} ساعت")
+    if s.get("negative_hours") or s.get("false_alarms"):
+        lines.append(f"ساعت‌های منفی: {n(s['negative_hours'])}، پیش‌بینی‌شده: {n(s['negative_caught'])}، "
+                     f"هشدار اشتباه: {n(s['false_alarms'])}")
+    lines += ["", f"در برابر «قیمت دیروز» ({_fa(s['mae_baseline'])} €/MWh): "
+              + (f"{_fa(better, 0)}٪ دقیق‌تر" if better >= 0 else f"{_fa(-better, 0)}٪ ضعیف‌تر")]
+    return "\n".join(lines)
+
+
+def result_chart(f: pd.DataFrame, actual, day: str) -> bytes:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    s = accuracy(f, actual)
+    x = range(len(f))
+    fig, ax = plt.subplots(figsize=(10, 5.2), dpi=150)
+    if {"price_p10", "price_p90"} <= set(f.columns):
+        ax.fill_between(x, f.price_p10, f.price_p90, color="#0B7A84", alpha=0.13, label="forecast p10–p90")
+    ax.plot(x, f.baseline, color="#C27A22", lw=1.5, ls="--", label=f"yesterday (baseline)  MAE {s['mae_baseline']:.1f}")
+    ax.plot(x, f.forecast, color="#0B7A84", lw=2.3, marker="o", ms=3, label=f"forecast  MAE {s['mae']:.1f}")
+    ax.plot(x, list(actual), color="#13222B", lw=2.3, label="actual day-ahead price")
+    ax.axhline(0, color="#888", lw=0.8)
+    ax.set_xticks(list(x)[::2], [t[11:16] for t in f.time][::2], fontsize=8)
+    ax.set_ylabel("€/MWh")
+    ax.set_title(f"{day} · forecast vs actual (DE-LU day-ahead)", loc="left", fontsize=12, fontweight="bold")
+    ax.grid(axis="y", color="#ddd", lw=0.6)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    ax.legend(frameon=False, fontsize=8, loc="upper left")
+    fig.tight_layout()
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png")
+    plt.close(fig)
+    return buf.getvalue()
+
+
+def send_result(path, actual, day: str, early: bool, creds=None) -> bool:
+    creds = creds or credentials()
+    if not creds:
+        return False
+    token, chat = creds
+    f = pd.read_csv(path)
+    text = result_summary(f, actual, day, early)
+    photo = {"photo": (f"{day}_result.png", result_chart(f, actual, day), "image/png")}
+    if len(text) <= 1000:  # Telegram captions are limited to 1024 characters
+        _call(token, "sendPhoto", {"chat_id": chat, "caption": text}, files=photo)
+    else:
+        _call(token, "sendMessage", {"chat_id": chat, "text": text})
+        _call(token, "sendPhoto", {"chat_id": chat}, files=photo)
+    print(f"Telegram: sent accuracy report for {day}")
+    return True
 
 
 def _call(token, method, data, files=None):

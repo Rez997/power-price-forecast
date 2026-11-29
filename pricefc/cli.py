@@ -158,6 +158,7 @@ def cmd_evaluate(args) -> None:
 def cmd_daily(args) -> int:
     cmd_update(args)
     cmd_evaluate(args)
+    _report_results()
     day = args.day or _tomorrow()
     try:  # keep weather current every run (first run back-fills the archive)
         from . import weather
@@ -183,16 +184,47 @@ def _notify_once(day: str) -> None:
     from . import notify
     if notify.already_sent(day) or not notify.credentials():
         return
-    path, early = early_path(day), True
-    if not path.exists():
-        path, early = forecast_path(day), False
-    if not path.exists():
+    path, early = _sent_version(day)
+    if path is None:
         return
     try:
         if notify.send_forecast(path, day, early):
             notify.mark_sent(day)
     except Exception as e:  # a messaging problem must not fail the forecast job
         print(f"Telegram failed: {type(e).__name__}: {e}")
+
+
+def _sent_version(day: str):
+    """The forecast file that went to Telegram for a day: early if there is one."""
+    path, early = early_path(day), True
+    if not path.exists():
+        path, early = forecast_path(day), False
+    return (path, early) if path.exists() else (None, early)
+
+
+def _report_results() -> None:
+    """Once the auction result is known, send how the forecast sent for that day did."""
+    from . import notify
+    if not notify.credentials():
+        return
+    history = None
+    for day in notify.sent_days():
+        if notify.already_sent(day, notify.RESULTS_SENT_FILE):
+            continue
+        path, early = _sent_version(day)
+        if path is None:
+            continue
+        if history is None:
+            history = data.load_history()
+        f = pd.read_csv(path)
+        actual = history.price.reindex(pd.to_datetime(f.time, utc=True))
+        if actual.isna().any():
+            continue  # auction result not published yet
+        try:
+            if notify.send_result(path, actual.to_numpy(), day, early):
+                notify.mark_sent(day, notify.RESULTS_SENT_FILE)
+        except Exception as e:  # a messaging problem must not fail the forecast job
+            print(f"Telegram report failed: {type(e).__name__}: {e}")
 
 
 def cmd_notify(args) -> int:
