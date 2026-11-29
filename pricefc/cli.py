@@ -25,10 +25,31 @@ def cmd_update(args) -> None:
     from . import smard  # imported here so offline commands don't need `requests`
     fresh = smard.fetch_all(since)
     merged = data.merge(history, fresh)
+    merged = _fill_auction_prices(merged)
     data.save_history(merged)
     last_price = merged.price.dropna().index.max().tz_convert(config.TZ)
     last_fc = merged.wind_on.dropna().index.max().tz_convert(config.TZ)
     print(f"history: {len(merged)} hours, prices until {last_price}, forecasts until {last_fc}")
+
+
+def _fill_auction_prices(history):
+    """Take today's and tomorrow's auction prices from Energy-Charts where SMARD has none yet."""
+    from . import energy_charts
+    start = pd.Timestamp.now(tz=config.TZ).normalize()
+    end = start + pd.Timedelta(days=2)
+    idx = pd.date_range(start.tz_convert("UTC"), end.tz_convert("UTC"), freq="h", inclusive="left")
+    if history.price.reindex(idx).notna().all():
+        return history
+    try:
+        prices = energy_charts.fetch_price(start, end)
+    except Exception as e:  # SMARD stays the main source; this only makes reports earlier
+        print(f"Energy-Charts prices unavailable: {type(e).__name__}: {e}")
+        return history
+    filled = energy_charts.fill_missing_prices(history, idx[0], idx[-1] + pd.Timedelta(hours=1), prices)
+    added = int(filled.price.notna().sum() - history.price.notna().sum())
+    if added:
+        print(f"Energy-Charts: filled {added} hourly prices SMARD has not published yet")
+    return filled
 
 
 def _tomorrow() -> str:

@@ -128,3 +128,13 @@ def test_negative_risk_model_without_any_negative_history():
     idx = feats.index[(feats.index >= start) & (feats.index < end)]
     risk = negative.predict(negative.train(feats, start), feats, idx)
     assert (risk.p_negative == 0).all()
+
+
+def test_energy_charts_fills_only_missing_prices():
+    import pandas as pd
+    from pricefc import energy_charts
+    idx = pd.date_range("2026-11-29 23:00", periods=4, freq="h", tz="UTC")
+    hist = pd.DataFrame({"price": [10.0, None, None, None], "load": 1.0}, index=idx[:4])
+    ec = pd.Series([99.0, 20.0, 30.0, 40.0, 50.0], index=pd.date_range("2026-11-29 23:00", periods=5, freq="h", tz="UTC"))
+    out = energy_charts.fill_missing_prices(hist, idx[0], idx[0] + pd.Timedelta(hours=5), ec)
+    assert out.price.tolist() == [10.0, 20.0, 30.0, 40.0, 50.0]

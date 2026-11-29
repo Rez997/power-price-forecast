@@ -7,6 +7,9 @@ on:
     # every two hours; the first run that finds complete inputs writes the forecast and
     # later runs skip it. Each run also pulls new prices and scores past forecasts.
     - cron: "15 */2 * * *"
+    # Soon after the 12:00 auction result (~12:45 Berlin), for the accuracy report.
+    - cron: "5 12 * * *"
+    - cron: "35 12 * * *"
   workflow_dispatch:
 
 permissions:
