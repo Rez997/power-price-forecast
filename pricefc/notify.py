@@ -49,7 +49,7 @@ def _hour(t: str) -> str:
     return t[11:16].translate(FA_DIGITS)
 
 
-def summary(f: pd.DataFrame, day: str, early: bool) -> str:
+def summary_fa(f: pd.DataFrame, day: str, early: bool) -> str:
     kind = "زودهنگام (قبل از حراج)" if early else "مرجع (بعد از حراج)"
     lines = [f"⚡ پیش‌بینی قیمت برق آلمان برای {day.translate(FA_DIGITS)}", f"نسخه: {kind}", "",
              f"میانگین: {_fa(f.forecast.mean())} €/MWh",
@@ -71,6 +71,38 @@ def summary(f: pd.DataFrame, day: str, early: bool) -> str:
     if early and "load_from_last_week" in f and bool(f.load_from_last_week.iloc[0]):
         lines += ["", "ℹ️ پیش‌بینی مصرف SMARD هنوز منتشر نشده بود؛ از مصرف هفته قبل استفاده شد."]
     return "\n".join(lines)
+
+
+def summary_en(f: pd.DataFrame, day: str, early: bool) -> str:
+    kind = "early (before the auction)" if early else "reference (after the auction)"
+    h = lambda t: t[11:16]
+    lines = [f"⚡ German power price forecast for {day}", f"Version: {kind}", "",
+             f"Average: {f.forecast.mean():,.1f} €/MWh",
+             f"Lowest: {f.forecast.min():,.1f} (at {h(f.time[f.forecast.idxmin()])})",
+             f"Highest: {f.forecast.max():,.1f} (at {h(f.time[f.forecast.idxmax()])})"]
+    if "p_negative" in f:
+        risky = f[f.p_negative >= 0.5]
+        if len(risky):
+            lines += ["", f"🔻 Negative-price risk in {len(risky)} hours: "
+                      f"{h(risky.time.iloc[0])} to {h(risky.time.iloc[-1])}",
+                      f"Plausible worst case (p10): {risky.price_p10.min():,.1f} €/MWh"]
+        else:
+            lines += ["", "✅ Negative-price risk: no hour above 50%"]
+    if "residual_load_mw" in f:
+        i, j = f.residual_load_mw.idxmax(), f.residual_load_mw.idxmin()
+        lines += ["", f"Peak residual load: {f.residual_load_mw[i] / 1000:,.1f} GW (at {h(f.time[i])})",
+                  f"Lowest residual load: {f.residual_load_mw[j] / 1000:,.1f} GW (at {h(f.time[j])})"]
+    if early and "load_from_last_week" in f and bool(f.load_from_last_week.iloc[0]):
+        lines += ["", "ℹ️ SMARD's load forecast was not published yet; last week's load was used."]
+    return "\n".join(lines)
+
+
+SEPARATOR = "\n\n— — — — —\n\n"
+
+
+def summary(f: pd.DataFrame, day: str, early: bool) -> str:
+    """Persian first, then English."""
+    return summary_fa(f, day, early) + SEPARATOR + summary_en(f, day, early)
 
 
 def chart(f: pd.DataFrame, day: str) -> bytes:
@@ -143,7 +175,7 @@ def _grade(pct: float) -> str:
     return "🔴 ضعیف"
 
 
-def result_summary(f: pd.DataFrame, actual, day: str, early: bool) -> str:
+def result_summary_fa(f: pd.DataFrame, actual, day: str, early: bool) -> str:
     s = accuracy(f, actual)
     a = list(actual)
     kind = "زودهنگام (قبل از حراج)" if early else "مرجع"
@@ -168,6 +200,47 @@ def result_summary(f: pd.DataFrame, actual, day: str, early: bool) -> str:
     lines += ["", f"در برابر «قیمت دیروز» ({_fa(s['mae_baseline'])} €/MWh): "
               + (f"{_fa(better, 0)}٪ دقیق‌تر" if better >= 0 else f"{_fa(-better, 0)}٪ ضعیف‌تر")]
     return "\n".join(lines)
+
+
+def _grade_en(pct: float) -> str:
+    if pct <= 7:
+        return "🟢 Very accurate"
+    if pct <= 15:
+        return "🟢 Accurate"
+    if pct <= 25:
+        return "🟡 Acceptable"
+    return "🔴 Poor"
+
+
+def result_summary_en(f: pd.DataFrame, actual, day: str, early: bool) -> str:
+    s = accuracy(f, actual)
+    a = list(actual)
+    h = lambda t: t[11:16]
+    kind = "early (before the auction)" if early else "reference"
+    better = 100 * (1 - s["mae"] / s["mae_baseline"]) if s["mae_baseline"] else float("nan")
+    w = s["worst_i"]
+    lines = [f"📊 Forecast for {day} vs actual market price", f"Version: {kind}", "",
+             f"{_grade_en(s['mae_pct'])}: average hourly error {s['mae']:.1f} €/MWh "
+             f"({s['mae_pct']:.1f}% of the average price)",
+             f"Daily average: forecast {s['mean_fc']:.1f} | actual {s['mean_actual']:.1f} "
+             f"({s['mean_diff_pct']:+.1f}%)",
+             f"Actual low: {a[s['min_i']]:.1f} (at {h(f.time[s['min_i']])}) | "
+             f"actual high: {a[s['max_i']]:.1f} (at {h(f.time[s['max_i']])})",
+             f"Hours within 10%: {s['within_10pct']} of {s['hours']}",
+             f"Biggest miss: {h(f.time[w])}, forecast {f.forecast[w]:.1f} vs actual {a[w]:.1f}"]
+    if "inside_range" in s:
+        lines.append(f"Actual inside the p10–p90 range: {s['inside_range']} of {s['hours']} hours")
+    if s.get("negative_hours") or s.get("false_alarms"):
+        lines.append(f"Negative hours: {s['negative_hours']}, predicted: {s['negative_caught']}, "
+                     f"false alarms: {s['false_alarms']}")
+    lines += ["", f"vs yesterday's price ({s['mae_baseline']:.1f} €/MWh): "
+              + (f"{better:.0f}% more accurate" if better >= 0 else f"{-better:.0f}% less accurate")]
+    return "\n".join(lines)
+
+
+def result_summary(f: pd.DataFrame, actual, day: str, early: bool) -> str:
+    """Persian first, then English."""
+    return result_summary_fa(f, actual, day, early) + SEPARATOR + result_summary_en(f, actual, day, early)
 
 
 def result_chart(f: pd.DataFrame, actual, day: str) -> bytes:

@@ -21,6 +21,7 @@ def test_summary_mentions_negative_hours_and_peak_residual_load():
     assert "قیمت منفی در ۷ ساعت" in text
     assert "۰۹:۰۰ تا ۱۵:۰۰" in text
     assert "زودهنگام" in text and "باقیمانده" in text
+    assert "Negative-price risk in 7 hours: 09:00 to 15:00" in text
 
 
 def test_chart_is_a_png():
@@ -70,7 +71,7 @@ def test_result_report_scores_against_actual_prices():
     assert round(s["mae"], 6) == 4 and s["inside_range"] == 24
     text = notify.result_summary(f, actual, "2026-06-07", early=True)
     assert "قیمت واقعی" in text and "زودهنگام" in text and "۲۴" in text
-    assert len(text) <= 1000
+    assert "Forecast for 2026-06-07 vs actual" in text and "24 of 24" in text
     assert notify.result_chart(f, actual, "2026-06-07")[:8] == b"\x89PNG\r\n\x1a\n"
 
 
@@ -112,3 +113,22 @@ def test_no_report_before_auction_result(monkeypatch, tmp_path):
     monkeypatch.setattr(notify, "send_result", lambda *a: sent.append(a) or True)
     cli._report_results()
     assert sent == []
+
+
+def test_long_report_is_sent_as_message_plus_photo(monkeypatch, tmp_path):
+    calls = []
+
+    class R:
+        ok = True
+
+        def json(self):
+            return {"ok": True}
+
+    monkeypatch.setattr(notify.requests, "post",
+                        lambda url, data=None, files=None, timeout=None: calls.append((url.rsplit("/", 1)[1], data)) or R())
+    path = tmp_path / "2026-06-07.csv"
+    f = sample()
+    f.to_csv(path, index=False)
+    assert notify.send_result(path, [x + 4 for x in f.forecast], "2026-06-07", True, creds=("T", "1"))
+    assert all(len(d.get("caption", "")) <= 1024 for _, d in calls)
+    assert "English" not in str(calls) and any("vs actual" in str(d) for _, d in calls)

@@ -96,7 +96,7 @@ python -m pricefc backtest --start 2025-11-01 --end 2026-11-01
 
 Once a day, as soon as the pre-auction forecast is ready, the job sends a Telegram message: average, minimum and maximum price, the hours at risk of a negative price, and peak residual load, plus a chart and the CSV. Add two repository secrets (Settings → Secrets and variables → Actions): `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`. Without them the step is skipped. To test: Actions → *Telegram test* → Run workflow.
 
-After the auction result is published, the next run sends a short accuracy report for that day, once: hourly error (€/MWh and % of the average price), forecast vs actual daily average, hours within 10%, the biggest miss, p10–p90 coverage and the comparison with yesterday's price, plus a chart of forecast vs actual. Reported days are listed in `forecasts/telegram_results_sent.txt`.
+After the auction result is published, the next run sends a short accuracy report for that day, once: hourly error (€/MWh and % of the average price), forecast vs actual daily average, hours within 10%, the biggest miss, p10–p90 coverage and the comparison with yesterday's price, plus a chart of forecast vs actual. Both messages are written in Persian and then English. Reported days are listed in `forecasts/telegram_results_sent.txt`.
 
 ---
 
