@@ -41,5 +41,9 @@ jobs:
             echo "nothing to commit"
           else
             git commit -m "Daily data update and forecast ($(date -u +%Y-%m-%d))"
-            git push
+            # main may have moved during the run (e.g. a PR was merged): rebase and retry.
+            for i in 1 2 3; do
+              git push && break
+              git pull --rebase origin main
+            done
           fi
