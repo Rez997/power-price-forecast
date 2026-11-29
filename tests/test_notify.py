@@ -61,3 +61,54 @@ def test_sent_days_are_remembered(monkeypatch, tmp_path):
     assert not notify.already_sent("2026-06-07")
     notify.mark_sent("2026-06-07")
     assert notify.already_sent("2026-06-07")
+
+
+def test_result_report_scores_against_actual_prices():
+    f = sample()
+    actual = [x + 4 for x in f.forecast]
+    s = notify.accuracy(f, actual)
+    assert round(s["mae"], 6) == 4 and s["inside_range"] == 24
+    text = notify.result_summary(f, actual, "2026-06-07", early=True)
+    assert "قیمت واقعی" in text and "زودهنگام" in text and "۲۴" in text
+    assert len(text) <= 1000
+    assert notify.result_chart(f, actual, "2026-06-07")[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_report_sent_once_after_prices_are_known(monkeypatch, tmp_path):
+    from pricefc import cli, config, data
+    f = sample()
+    early_dir = tmp_path / "early"
+    early_dir.mkdir()
+    f.to_csv(early_dir / "2026-06-07.csv", index=False)
+    monkeypatch.setattr(config, "EARLY_DIR", early_dir)
+    monkeypatch.setattr(config, "FORECAST_DIR", tmp_path)
+    monkeypatch.setattr(notify, "SENT_FILE", tmp_path / "sent.txt")
+    monkeypatch.setattr(notify, "RESULTS_SENT_FILE", tmp_path / "results.txt")
+    notify.mark_sent("2026-06-07")
+    idx = pd.to_datetime(f.time, utc=True)
+    hist = pd.DataFrame({"price": list(f.forecast + 3)}, index=idx)
+    monkeypatch.setattr(data, "load_history", lambda: hist)
+    monkeypatch.setattr(notify, "credentials", lambda: ("T", "1"))
+    sent = []
+    monkeypatch.setattr(notify, "send_result", lambda path, a, day, early: sent.append((day, early)) or True)
+    cli._report_results()
+    cli._report_results()
+    assert sent == [("2026-06-07", True)]
+
+
+def test_no_report_before_auction_result(monkeypatch, tmp_path):
+    from pricefc import cli, config, data
+    f = sample()
+    monkeypatch.setattr(config, "EARLY_DIR", tmp_path / "none")
+    monkeypatch.setattr(config, "FORECAST_DIR", tmp_path)
+    f.to_csv(tmp_path / "2026-06-07.csv", index=False)
+    monkeypatch.setattr(notify, "SENT_FILE", tmp_path / "sent.txt")
+    monkeypatch.setattr(notify, "RESULTS_SENT_FILE", tmp_path / "results.txt")
+    notify.mark_sent("2026-06-07")
+    idx = pd.to_datetime(f.time, utc=True)[:10]
+    monkeypatch.setattr(data, "load_history", lambda: pd.DataFrame({"price": 1.0}, index=idx))
+    monkeypatch.setattr(notify, "credentials", lambda: ("T", "1"))
+    sent = []
+    monkeypatch.setattr(notify, "send_result", lambda *a: sent.append(a) or True)
+    cli._report_results()
+    assert sent == []
