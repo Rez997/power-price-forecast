@@ -5,7 +5,7 @@ import pandas as pd
 from lightgbm import LGBMRegressor
 
 from . import config
-from .features import FEATURES
+from .features import CORE_FEATURES, FEATURES
 
 
 def day_bounds(day) -> tuple[pd.Timestamp, pd.Timestamp]:
@@ -40,7 +40,7 @@ def train(feats: pd.DataFrame, until: pd.Timestamp,
         half_life_days = active["half_life_days"] if half_life_days is ACTIVE else half_life_days
         window_days = active["window_days"] if window_days is ACTIVE else window_days
         params = params or _lgbm(active["lgbm"])
-    train_df = feats[feats.index < until].dropna(subset=FEATURES + ["target"])
+    train_df = feats[feats.index < until].dropna(subset=CORE_FEATURES + ["target"])
     if window_days:
         train_df = train_df[train_df.index >= until - pd.Timedelta(days=window_days)]
     model = LGBMRegressor(**params)
@@ -53,8 +53,8 @@ def predict_day(model, feats: pd.DataFrame, day) -> pd.DataFrame:
     start, end = day_bounds(day)
     rows = feats[(feats.index >= start) & (feats.index < end)]
     expected = int((end - start) / pd.Timedelta(hours=1))  # 23, 24 or 25 with DST
-    if len(rows) < expected or rows[FEATURES].isna().any().any():
-        missing = rows[FEATURES].columns[rows[FEATURES].isna().any()].tolist() or ["hours"]
+    if len(rows) < expected or rows[CORE_FEATURES].isna().any().any():
+        missing = rows[CORE_FEATURES].columns[rows[CORE_FEATURES].isna().any()].tolist() or ["hours"]
         raise ValueError(f"inputs for {day} are not complete yet "
                          f"({len(rows)}/{expected} hours, missing: {missing})")
     out = pd.DataFrame(index=rows.index)

@@ -158,6 +158,8 @@ def _evaluate_dir(history, folder, scores_file) -> None:
             "date": day,
             "mae_model": round((f.forecast - actual).abs().mean(), 2),
             "mae_baseline": round((f.baseline - actual).abs().mean(), 2),
+            "rmse_model": round(float((((f.forecast - actual) ** 2).mean()) ** 0.5), 2),
+            "rmse_baseline": round(float((((f.baseline - actual) ** 2).mean()) ** 0.5), 2),
             **_negative_scores(f, actual),
         })
     if rows:
@@ -314,7 +316,7 @@ def main(argv=None) -> int:
     t.add_argument("--days", type=int, default=182, help="walk-forward evaluation period")
     t.add_argument("--candidates", type=int, default=30)
     t.add_argument("--retrain-every", type=int, default=7)
-    t.add_argument("--min-gain", type=float, default=0.02, help="required MAE improvement (0.02 = 2%%)")
+    t.add_argument("--min-gain", type=float, default=0.02, help="required RMSE improvement (0.02 = 2%%)")
     t.add_argument("--budget-minutes", type=float, default=40)
     args = p.parse_args(argv)
     handler = {"update": cmd_update, "forecast": cmd_forecast, "early": cmd_early, "notify": cmd_notify, "evaluate": cmd_evaluate,
