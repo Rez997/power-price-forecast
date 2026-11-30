@@ -138,3 +138,35 @@ def test_energy_charts_fills_only_missing_prices():
     ec = pd.Series([99.0, 20.0, 30.0, 40.0, 50.0], index=pd.date_range("2026-11-29 23:00", periods=5, freq="h", tz="UTC"))
     out = energy_charts.fill_missing_prices(hist, idx[0], idx[0] + pd.Timedelta(hours=5), ec)
     assert out.price.tolist() == [10.0, 20.0, 30.0, 40.0, 50.0]
+
+
+def test_tuning_promotes_only_clear_gains(tmp_path, monkeypatch):
+    from pricefc import tuning
+    monkeypatch.setattr(tuning, "ACTIVE_FILE", tmp_path / "active.json")
+    monkeypatch.setattr(tuning, "LOG_FILE", tmp_path / "log.csv")
+    monkeypatch.setattr(config, "MODEL_DIR", tmp_path)
+    hist = synthetic_history(days=150)
+    # A deliberately weak active model: almost no trees.
+    weak = {"half_life_days": 90, "window_days": None,
+            "lgbm": {"n_estimators": 5, "learning_rate": 0.05, "num_leaves": 3, "min_child_samples": 50}}
+    (tmp_path / "active.json").write_text(__import__("json").dumps(weak))
+    s = tuning.tune(hist, days=20, n=4, retrain_every=10, seed=1)
+    assert s["promoted"] and s["mae_best"] < s["mae_active"]
+    assert tuning.active_settings()["lgbm"] != weak["lgbm"]
+    # Running again from a good model: nothing beats it by 2 % in both halves forever,
+    # and a non-promotion leaves the file untouched.
+    before = (tmp_path / "active.json").read_text()
+    s2 = tuning.tune(hist, days=20, n=2, retrain_every=10, seed=2, min_gain=0.99)
+    assert not s2["promoted"]
+    assert (tmp_path / "active.json").read_text() == before
+    assert len(__import__("pandas").read_csv(tmp_path / "log.csv")) == 2
+
+
+def test_train_uses_active_settings(tmp_path, monkeypatch):
+    from pricefc import tuning
+    monkeypatch.setattr(tuning, "ACTIVE_FILE", tmp_path / "active.json")
+    (tmp_path / "active.json").write_text(
+        '{"half_life_days": 30, "window_days": 60, "lgbm": {"n_estimators": 7}}')
+    feats = build(synthetic_history())
+    m = model.train(feats, model.day_bounds("2026-10-30")[0])
+    assert m.n_estimators == 7

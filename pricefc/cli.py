@@ -6,6 +6,7 @@
     python -m pricefc notify --test   # send a test message + latest forecast to Telegram
     python -m pricefc evaluate    # score past forecasts once actual prices are known
     python -m pricefc daily       # update + evaluate + forecast (what the scheduled job runs)
+    python -m pricefc tune        # try better model settings, promote only proven gains
     python -m pricefc backtest --start 2026-08-01 --end 2026-11-01
 """
 
@@ -276,6 +277,14 @@ def cmd_backtest(args) -> None:
     print(backtest.monthly(pred).to_string())
 
 
+def cmd_tune(args) -> int:
+    from . import tuning
+    tuning.tune(data.load_history(), days=args.days, n=args.candidates,
+                retrain_every=args.retrain_every, min_gain=args.min_gain,
+                budget_minutes=args.budget_minutes)
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="pricefc")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -301,9 +310,15 @@ def main(argv=None) -> int:
     b.add_argument("--half-life", type=float, default=config.HALF_LIFE_DAYS,
                    help="recency half-life in days (0 = no weighting)")
     b.add_argument("--fixed", action="store_true", help="train once, never retrain")
+    t = sub.add_parser("tune", help="self-improvement round (see pricefc/tuning.py)")
+    t.add_argument("--days", type=int, default=182, help="walk-forward evaluation period")
+    t.add_argument("--candidates", type=int, default=30)
+    t.add_argument("--retrain-every", type=int, default=7)
+    t.add_argument("--min-gain", type=float, default=0.02, help="required MAE improvement (0.02 = 2%%)")
+    t.add_argument("--budget-minutes", type=float, default=40)
     args = p.parse_args(argv)
     handler = {"update": cmd_update, "forecast": cmd_forecast, "early": cmd_early, "notify": cmd_notify, "evaluate": cmd_evaluate,
-               "daily": cmd_daily, "backtest": cmd_backtest}[args.cmd]
+               "daily": cmd_daily, "backtest": cmd_backtest, "tune": cmd_tune}[args.cmd]
     return handler(args) or 0
 
 
