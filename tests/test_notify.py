@@ -132,3 +132,13 @@ def test_long_report_is_sent_as_message_plus_photo(monkeypatch, tmp_path):
     assert notify.send_result(path, [x + 4 for x in f.forecast], "2026-06-07", True, creds=("T", "1"))
     assert all(len(d.get("caption", "")) <= 1024 for _, d in calls)
     assert "English" not in str(calls) and any("vs actual" in str(d) for _, d in calls)
+
+
+def test_accuracy_reports_rmse():
+    import pandas as pd
+    from pricefc import notify
+    f = pd.DataFrame({"forecast": [10.0, 20.0, 30.0, 40.0], "baseline": [0.0] * 4,
+                      "time": ["2026-11-30 00:00+0100"] * 4})
+    s = notify.accuracy(f, [10.0, 20.0, 30.0, 0.0])
+    assert abs(s["rmse"] - 20.0) < 1e-9          # sqrt(40**2 / 4)
+    assert abs(s["rmse_pct_median"] - 100 * 20 / 15) < 1e-9

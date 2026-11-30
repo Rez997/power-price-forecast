@@ -31,6 +31,10 @@ COLUMNS = list(SMARD_SERIES)
 HALF_LIFE_DAYS = 90        # recency weighting: an hour 90 days old counts half as much
 TRAIN_WINDOW_DAYS = None   # None = use all history (weighted); or an int for a rolling window
 LGBM_PARAMS = dict(
+    # Huber loss: squared error for normal hours, linear for extreme spikes, so a few
+    # outliers do not drag the fit (lower RMSE and MAE in walk-forward tests).
+    objective="huber",
+    alpha=50,
     n_estimators=300,
     learning_rate=0.05,
     num_leaves=15,

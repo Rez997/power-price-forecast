@@ -51,7 +51,7 @@ The notebook trained the model **once** on data before August 2026. The `pricefc
 3. **Forecast** – predicts the 24 hours of tomorrow (Europe/Berlin) and writes `forecasts/YYYY-MM-DD.csv` and `forecasts/latest.csv`.
 4. **Evaluate** – once the auction result is published, each forecast is scored against the actual price and the naive baseline in `forecasts/scores.csv`.
 
-5. **Self-tune (weekly)** – `python -m pricefc tune` replays the last 6 months walk-forward with the active settings and with 30 candidate settings (recency half-life, training window, tree size, learning rate). A candidate replaces the active settings in `model/active.json` only if it is at least 2 % better overall *and* in both halves of the period; every round is logged in `model/tuning_log.csv`.
+5. **Self-tune (weekly)** – `python -m pricefc tune` replays the last 6 months walk-forward with the active settings and with 30 candidate settings (recency half-life, training window, tree size, learning rate, Huber threshold). A candidate replaces the active settings in `model/active.json` only if its RMSE is at least 2 % lower overall *and* in both halves of the period, without making MAE worse by more than 1 %; every round is logged in `model/tuning_log.csv`.
 
 A GitHub Actions workflow (`.github/workflows/daily-forecast.yml`) runs this every two hours and commits the results; `.github/workflows/tune.yml` runs the tuning round on Sundays.
 

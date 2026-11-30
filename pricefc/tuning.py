@@ -7,9 +7,11 @@ This module goes one step further, typically once a week:
    the active settings, to get today's honest error for the current model.
 2. Try `n` candidate settings near the active ones (recency half-life, training window,
    tree size, learning rate, number of trees) on exactly the same days.
-3. Promote the best candidate to model/active.json only if it beats the active settings
-   by at least `min_gain` overall AND in both halves of the period, so one lucky month
-   cannot swap the model. Every run is logged in model/tuning_log.csv.
+3. Promote the candidate with the lowest RMSE to model/active.json only if it beats the
+   active settings' RMSE by at least `min_gain` overall AND in both halves of the period
+   (so one lucky month cannot swap the model), and its MAE is not more than `mae_slack`
+   worse. RMSE is the target because large misses cost quadratically; MAE is the guard.
+   Every run is logged in model/tuning_log.csv.
 """
 
 import json
@@ -40,16 +42,19 @@ SPACE = {
     "min_child_samples": [20, 50, 100, 200],
     "subsample": [0.7, 0.85, 1.0],
     "colsample_bytree": [0.7, 0.85, 1.0],
+    "alpha": [20, 30, 50, 80],  # Huber threshold in EUR/MWh
 }
 LGBM_KEYS = ["num_leaves", "learning_rate", "n_estimators", "min_child_samples",
-             "subsample", "colsample_bytree"]
+             "subsample", "colsample_bytree", "alpha"]
 
 
 def active_settings() -> dict:
     """Settings the daily forecast uses: model/active.json if present, else config defaults."""
     if ACTIVE_FILE.exists():
         s = json.loads(ACTIVE_FILE.read_text())
-        return {k: s.get(k, DEFAULTS[k]) for k in DEFAULTS}
+        out = {k: s.get(k, DEFAULTS[k]) for k in DEFAULTS}
+        out["lgbm"] = {**DEFAULTS["lgbm"], **out["lgbm"]}  # new defaults fill missing keys
+        return out
     return {k: (dict(v) if isinstance(v, dict) else v) for k, v in DEFAULTS.items()}
 
 
@@ -80,9 +85,13 @@ def walk_forward_errors(feats: pd.DataFrame, settings: dict, days: pd.DatetimeIn
     return pd.concat(out) if out else pd.DataFrame(columns=["model", "baseline"])
 
 
+def _rmse(e: pd.Series) -> float:
+    return float(np.sqrt((e ** 2).mean()))
+
+
 def _halves(err: pd.DataFrame) -> tuple[float, float]:
     mid = len(err) // 2
-    return err.model.iloc[:mid].mean(), err.model.iloc[mid:].mean()
+    return _rmse(err.model.iloc[:mid]), _rmse(err.model.iloc[mid:])
 
 
 def candidates(current: dict, n: int, seed: int) -> list[dict]:
@@ -110,7 +119,7 @@ def candidates(current: dict, n: int, seed: int) -> list[dict]:
 
 
 def tune(history: pd.DataFrame, days: int = 182, n: int = 12, retrain_every: int = 7,
-         min_gain: float = 0.02, budget_minutes: float = 40, seed=None, today=None) -> dict:
+         min_gain: float = 0.02, mae_slack: float = 0.01, budget_minutes: float = 40, seed=None, today=None) -> dict:
     """Run one improvement round. Returns a summary dict (also appended to the log)."""
     t0 = time.time()
     feats = build(history)
@@ -122,29 +131,31 @@ def tune(history: pd.DataFrame, days: int = 182, n: int = 12, retrain_every: int
 
     current = active_settings()
     base = walk_forward_errors(feats, current, eval_days, retrain_every)
-    cur_mae, cur_h = base.model.mean(), _halves(base)
-    print(f"active settings: MAE {cur_mae:.2f} (halves {cur_h[0]:.2f} / {cur_h[1]:.2f}), "
-          f"baseline {base.baseline.mean():.2f}, {len(base)} hours, "
+    cur_rmse, cur_mae, cur_h = _rmse(base.model), base.model.mean(), _halves(base)
+    print(f"active settings: RMSE {cur_rmse:.2f} (halves {cur_h[0]:.2f} / {cur_h[1]:.2f}), "
+          f"MAE {cur_mae:.2f}, baseline RMSE {_rmse(base.baseline):.2f}, {len(base)} hours, "
           f"{eval_days[0].date()} – {eval_days[-1].date()}")
 
-    best, best_mae, best_h, tried = None, cur_mae, cur_h, 0
+    best, best_rmse, best_mae, best_h, tried = None, cur_rmse, cur_mae, cur_h, 0
     for c in candidates(current, n, seed):
         if time.time() - t0 > budget_minutes * 60:
             print(f"time budget of {budget_minutes} min used up after {tried} candidates")
             break
         err = walk_forward_errors(feats, c, eval_days, retrain_every)
         tried += 1
-        mae, h = err.model.mean(), _halves(err)
-        print(f"  candidate {tried}: MAE {mae:.2f} (halves {h[0]:.2f} / {h[1]:.2f})")
-        if mae < best_mae:
-            best, best_mae, best_h = c, mae, h
+        rmse, mae, h = _rmse(err.model), err.model.mean(), _halves(err)
+        print(f"  candidate {tried}: RMSE {rmse:.2f} (halves {h[0]:.2f} / {h[1]:.2f}), MAE {mae:.2f}")
+        if rmse < best_rmse and mae <= cur_mae * (1 + mae_slack):
+            best, best_rmse, best_mae, best_h = c, rmse, mae, h
 
-    promoted = (best is not None and best_mae <= cur_mae * (1 - min_gain)
+    promoted = (best is not None and best_rmse <= cur_rmse * (1 - min_gain)
                 and best_h[0] < cur_h[0] and best_h[1] < cur_h[1])
     summary = {
         "date": pd.Timestamp.now(tz=config.TZ).date().isoformat(),
         "eval_from": eval_days[0].date().isoformat(), "eval_to": eval_days[-1].date().isoformat(),
-        "hours": len(base), "mae_baseline": round(base.baseline.mean(), 3),
+        "hours": len(base), "rmse_baseline": round(_rmse(base.baseline), 3),
+        "rmse_active": round(cur_rmse, 3), "rmse_best": round(best_rmse, 3),
+        "mae_baseline": round(base.baseline.mean(), 3),
         "mae_active": round(cur_mae, 3), "mae_best": round(best_mae, 3),
         "candidates": tried, "promoted": promoted,
         "settings": json.dumps(best if promoted else current, sort_keys=True),
@@ -153,15 +164,17 @@ def tune(history: pd.DataFrame, days: int = 182, n: int = 12, retrain_every: int
     if promoted:
         config.MODEL_DIR.mkdir(exist_ok=True)
         ACTIVE_FILE.write_text(json.dumps({**best, "promoted_on": summary["date"],
+                                           "rmse": summary["rmse_best"],
+                                           "rmse_before": summary["rmse_active"],
                                            "mae": summary["mae_best"],
                                            "mae_before": summary["mae_active"],
                                            "eval_from": summary["eval_from"],
                                            "eval_to": summary["eval_to"]}, indent=2) + "\n")
-        print(f"PROMOTED: MAE {cur_mae:.2f} -> {best_mae:.2f} "
-              f"({100 * (1 - best_mae / cur_mae):.1f}% better)")
+        print(f"PROMOTED: RMSE {cur_rmse:.2f} -> {best_rmse:.2f} "
+              f"({100 * (1 - best_rmse / cur_rmse):.1f}% better), MAE {cur_mae:.2f} -> {best_mae:.2f}")
     else:
         why = "no candidate was better" if best is None else (
-            f"best {best_mae:.2f} not {100 * min_gain:.0f}% better in both halves")
+            f"best RMSE {best_rmse:.2f} not {100 * min_gain:.0f}% better in both halves")
         print(f"kept active settings ({why})")
     _log(summary)
     return summary

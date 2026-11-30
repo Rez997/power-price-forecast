@@ -144,6 +144,11 @@ def accuracy(f: pd.DataFrame, actual) -> dict:
         "mae": float(err.abs().mean()),
         "mae_baseline": float((f.baseline - a).abs().mean()),
         "mae_pct": float(100 * err.abs().mean() / level) if level else float("nan"),
+        "rmse": float((err ** 2).mean() ** 0.5),
+        "rmse_baseline": float(((f.baseline - a) ** 2).mean() ** 0.5),
+        # RMSE as a share of the day's median price (target: below 10 %)
+        "rmse_pct_median": float(100 * (err ** 2).mean() ** 0.5 / abs(a.median()))
+        if a.median() else float("nan"),
         "mean_fc": float(f.forecast.mean()), "mean_actual": float(a.mean()),
         "within_10pct": int((err.abs() <= 0.1 * a.abs().clip(lower=10)).sum()),
         "hours": len(f),
@@ -186,6 +191,8 @@ def result_summary_fa(f: pd.DataFrame, actual, day: str, early: bool) -> str:
              f"نسخه: {kind}", "",
              f"{_grade(s['mae_pct'])}: اختلاف متوسط هر ساعت {_fa(s['mae'])} €/MWh "
              f"({_fa(s['mae_pct'])}٪ قیمت متوسط)",
+             f"RMSE (خطاهای بزرگ را بیشتر جریمه می‌کند): {_fa(s['rmse'])} €/MWh، "
+             f"{_fa(s['rmse_pct_median'])}٪ میانهٔ قیمت (هدف: زیر ۱۰٪)",
              f"میانگین روز: پیش‌بینی {_fa(s['mean_fc'])} | واقعی {_fa(s['mean_actual'])} "
              f"({_signed(s['mean_diff_pct'])}٪)",
              f"کمترین واقعی: {_fa(a[s['min_i']])} (ساعت {_hour(f.time[s['min_i']])}) | "
@@ -222,6 +229,7 @@ def result_summary_en(f: pd.DataFrame, actual, day: str, early: bool) -> str:
     lines = [f"📊 Forecast for {day} vs actual market price", f"Version: {kind}", "",
              f"{_grade_en(s['mae_pct'])}: average hourly error {s['mae']:.1f} €/MWh "
              f"({s['mae_pct']:.1f}% of the average price)",
+             f"RMSE: {s['rmse']:.1f} €/MWh, {s['rmse_pct_median']:.1f}% of the median price (target: below 10%)",
              f"Daily average: forecast {s['mean_fc']:.1f} | actual {s['mean_actual']:.1f} "
              f"({s['mean_diff_pct']:+.1f}%)",
              f"Actual low: {a[s['min_i']]:.1f} (at {h(f.time[s['min_i']])}) | "
