@@ -22,15 +22,28 @@ def recency_weights(index: pd.DatetimeIndex, until: pd.Timestamp, half_life_days
     return 0.5 ** (age_days / half_life_days)
 
 
+ACTIVE = object()  # "use the settings in model/active.json" (see tuning.py)
+
+
 def train(feats: pd.DataFrame, until: pd.Timestamp,
-          half_life_days=config.HALF_LIFE_DAYS,
-          window_days=config.TRAIN_WINDOW_DAYS,
+          half_life_days=ACTIVE,
+          window_days=ACTIVE,
           params=None) -> LGBMRegressor:
-    """Fit on rows before `until` whose features and target are all known."""
+    """Fit on rows before `until` whose features and target are all known.
+
+    Settings not passed explicitly come from the self-tuned model/active.json,
+    or from config.py when no tuning round has promoted anything yet.
+    """
+    if half_life_days is ACTIVE or window_days is ACTIVE or params is None:
+        from .tuning import active_settings, _lgbm
+        active = active_settings()
+        half_life_days = active["half_life_days"] if half_life_days is ACTIVE else half_life_days
+        window_days = active["window_days"] if window_days is ACTIVE else window_days
+        params = params or _lgbm(active["lgbm"])
     train_df = feats[feats.index < until].dropna(subset=FEATURES + ["target"])
     if window_days:
         train_df = train_df[train_df.index >= until - pd.Timedelta(days=window_days)]
-    model = LGBMRegressor(**(params or config.LGBM_PARAMS))
+    model = LGBMRegressor(**params)
     w = recency_weights(train_df.index, until, half_life_days)
     model.fit(train_df[FEATURES], train_df.target, sample_weight=w)
     return model
