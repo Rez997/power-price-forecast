@@ -234,3 +234,20 @@ def test_early_final_needs_real_load_or_late_morning(tmp_path, monkeypatch):
     assert cli._early_final("2026-12-02")
     write("2026-12-01T09:30Z", True)       # 10:30 Berlin
     assert cli._early_final("2026-12-02")
+
+
+def test_v6_used_only_when_neighbour_forecasts_for_the_day_exist(tmp_path, monkeypatch):
+    from pricefc import cli, entsoe
+    from pricefc.features import NB_FC_FEATURES
+    hist = synthetic_history(days=60)
+    rng = np.random.default_rng(3)
+    nb = pd.DataFrame({f"{z}_{k}": rng.normal(1000, 100, len(hist))
+                       for z in entsoe.ZONES for k in ("load_fc", "res_fc")}, index=hist.index)
+    feats = build(hist, None, nb)
+    assert feats[NB_FC_FEATURES].iloc[-48:].notna().all().all()
+    monkeypatch.setattr(entsoe, "load", lambda: nb)
+    cli._run_forecast(hist, "2026-11-01", tmp_path)
+    assert (pd.read_csv(tmp_path / "2026-11-01.csv").model == "v6").all()
+    monkeypatch.setattr(entsoe, "load", lambda: nb[nb.index < pd.Timestamp("2026-10-31T12:00Z")])
+    cli._run_forecast(hist, "2026-11-01", tmp_path / "b")
+    assert (pd.read_csv(tmp_path / "b" / "2026-11-01.csv").model == "v5").all()

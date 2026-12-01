@@ -4,3 +4,4 @@ lightgbm>=4.0
 scikit-learn
 requests
 matplotlib
+entsoe-py>=0.6

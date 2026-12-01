@@ -39,6 +39,8 @@ jobs:
           # Optional: without these secrets the Telegram step is skipped.
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          # Optional: neighbours' forecasts for v6; without it the forecast runs as v5.
+          ENTSOE_API_KEY: ${{ secrets.ENTSOE_API_KEY || secrets.ENTSONE_API_KEY }}
       - name: Commit results
         run: |
           git config user.name "github-actions[bot]"

@@ -16,7 +16,7 @@ import sys
 import pandas as pd
 
 from . import backtest, config, data, market, model, negative
-from .features import build
+from .features import FEATURES_V6, NB_FC_FEATURES, build
 
 
 def cmd_update(args) -> None:
@@ -29,6 +29,8 @@ def cmd_update(args) -> None:
     merged = _fill_auction_prices(merged)
     data.save_history(merged)
     market.update(merged.index.min())
+    from . import entsoe
+    entsoe.update()
     last_price = merged.price.dropna().index.max().tz_convert(config.TZ)
     last_fc = merged.wind_on.dropna().index.max().tz_convert(config.TZ)
     print(f"history: {len(merged)} hours, prices until {last_price}, forecasts until {last_fc}")
@@ -69,9 +71,14 @@ def _run_forecast(history, day, out_dir, extra=None, allow_missing=False, replac
     An existing <day>.csv (the one that is scored and sent) is replaced only with
     replace=True, so a later run cannot swap in a forecast made with more information.
     """
-    feats = build(history, market.load())
-    start, _ = model.day_bounds(day)
-    fitted = model.train(feats, start)
+    from . import entsoe
+    feats = build(history, market.load(), entsoe.load())
+    start, end = model.day_bounds(day)
+    # v6 (neighbours' forecasts) only when every one of them is known for the day, else v5.
+    rows = feats[(feats.index >= start) & (feats.index < end)]
+    v6 = len(rows) > 0 and rows[NB_FC_FEATURES].notna().all().all()
+    fitted = model.train(feats, start, features=FEATURES_V6 if v6 else None)
+    print(f"model: {'v6 (with neighbours forecasts)' if v6 else 'v5 (neighbours forecasts for the day not published yet)'}")
     try:
         pred = model.predict_day(fitted, feats, day)
     except ValueError as e:
@@ -89,6 +96,7 @@ def _run_forecast(history, day, out_dir, extra=None, allow_missing=False, replac
         **{c: sd[c].round(0).to_numpy() for c in sd},
         # When the forecast was made, to tell pre-auction forecasts from late ones.
         "generated_at": pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%dT%H:%MZ"),
+        "model": "v6" if v6 else "v5",
         **(extra or {}),
     })
     archive = out_dir / "archive"

@@ -36,6 +36,12 @@ NEIGHBOUR_FEATURES = [f"{z}_{k}" for z in ZONES for k in ("lag24", "spread24")] 
 FLOW_FEATURES = [f"{p}_{k}" for p in ("flow", "sched") for k in ("net_lag48", "net_d2_mean")] \
     + [f"{p}_{b}_lag48" for p in ("flow", "sched") for b in BORDERS]
 FEATURES = FEATURES + FUEL_FEATURES + NEIGHBOUR_FEATURES + FLOW_FEATURES
+# v6: neighbours' day-ahead load and wind+solar forecasts for D (ENTSO-E, pricefc/entsoe.py).
+# The wind/solar part is published by 18:00 on D-1, so a forecast uses v6 only when every
+# value for D is there and falls back to FEATURES (v5) otherwise (see cli._run_forecast).
+NB_FC_FEATURES = ["nb_load_fc", "d_nb_load_fc", "nb_res_fc", "d_nb_res_fc", "nb_residual", "d_nb_residual"] \
+    + [f"{k}{z}_resid_fc" for z in ("FR", "NL", "PL", "AT") for k in ("", "d_")]
+FEATURES_V6 = FEATURES + NB_FC_FEATURES
 DRIVERS = ["wind_on", "wind_off", "solar", "load", "residual_load"]
 
 
@@ -44,9 +50,10 @@ def _lag(s: pd.Series, hours: int) -> pd.Series:
     return s.shift(freq=f"{hours}h").reindex(s.index)
 
 
-def build(history: pd.DataFrame, market=None) -> pd.DataFrame:
+def build(history: pd.DataFrame, market=None, neighbours=None) -> pd.DataFrame:
     """Features for every hour. `market` = (hourly, daily) from market.load(); without it
-    the v5 inputs are empty and the model routes them as missing."""
+    the v5 inputs are empty and the model routes them as missing. `neighbours` = hourly
+    ENTSO-E forecasts from entsoe.load() (v6)."""
     df = history[config.COLUMNS].copy()
     # Make sure the index is a gap-free hourly grid so tomorrow's rows exist too.
     full = pd.date_range(df.index.min(), df.index.max(), freq="h", tz="UTC")
@@ -79,7 +86,25 @@ def build(history: pd.DataFrame, market=None) -> pd.DataFrame:
     df["target"] = df.price - df.price_lag_24
     hourly, daily = market if market is not None else (pd.DataFrame(), pd.DataFrame())
     _add_market(df, hourly.reindex(df.index), daily, day)
+    _add_neighbour_forecasts(df, neighbours if neighbours is not None else pd.DataFrame())
     return df
+
+
+def _add_neighbour_forecasts(df: pd.DataFrame, nb: pd.DataFrame) -> None:
+    nb = nb.reindex(df.index)
+    load = [c for c in nb if c.endswith("_load_fc")]
+    res = [c for c in nb if c.endswith("_res_fc")]
+    # As in the tested version (tools/entsoe_research.py): a sum needs half of the zones.
+    df["nb_load_fc"] = nb[load].sum(axis=1, min_count=len(load) // 2) if load else np.nan
+    df["nb_res_fc"] = nb[res].sum(axis=1, min_count=len(res) // 2) if res else np.nan
+    df["nb_residual"] = df.nb_load_fc - df.nb_res_fc
+    for z in ("FR", "NL", "PL", "AT"):
+        if f"{z}_load_fc" in nb and f"{z}_res_fc" in nb:
+            df[f"{z}_resid_fc"] = nb[f"{z}_load_fc"] - nb[f"{z}_res_fc"].fillna(0)
+        else:
+            df[f"{z}_resid_fc"] = np.nan
+    for c in ["nb_load_fc", "nb_res_fc", "nb_residual"] + [f"{z}_resid_fc" for z in ("FR", "NL", "PL", "AT")]:
+        df[f"d_{c}"] = df[c] - _lag(df[c], 24)
 
 
 def _daily_known(s: pd.Series, day: pd.DatetimeIndex, lag_days: int) -> np.ndarray:
