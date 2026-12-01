@@ -15,7 +15,7 @@ import sys
 
 import pandas as pd
 
-from . import backtest, config, data, model, negative
+from . import backtest, config, data, market, model, negative
 from .features import build
 
 
@@ -28,6 +28,7 @@ def cmd_update(args) -> None:
     merged = data.merge(history, fresh)
     merged = _fill_auction_prices(merged)
     data.save_history(merged)
+    market.update(merged.index.min())
     last_price = merged.price.dropna().index.max().tz_convert(config.TZ)
     last_fc = merged.wind_on.dropna().index.max().tz_convert(config.TZ)
     print(f"history: {len(merged)} hours, prices until {last_price}, forecasts until {last_fc}")
@@ -62,7 +63,7 @@ def forecast_path(day: str):
 
 
 def _run_forecast(history, day, out_dir, extra=None, allow_missing=False) -> int:
-    feats = build(history)
+    feats = build(history, market.load())
     start, _ = model.day_bounds(day)
     fitted = model.train(feats, start)
     try:

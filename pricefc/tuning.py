@@ -20,7 +20,7 @@ import time
 import numpy as np
 import pandas as pd
 
-from . import config, model
+from . import config, market, model
 from .features import build
 
 ACTIVE_FILE = config.MODEL_DIR / "active.json"
@@ -122,7 +122,7 @@ def tune(history: pd.DataFrame, days: int = 182, n: int = 12, retrain_every: int
          min_gain: float = 0.02, mae_slack: float = 0.01, budget_minutes: float = 40, seed=None, today=None) -> dict:
     """Run one improvement round. Returns a summary dict (also appended to the log)."""
     t0 = time.time()
-    feats = build(history)
+    feats = build(history, market.load())
     last_price_day = history.price.dropna().index.max().tz_convert(config.TZ).normalize()
     end = pd.Timestamp(today).tz_localize(config.TZ) if today else last_price_day
     end = min(end, last_price_day)  # only days with a known auction result

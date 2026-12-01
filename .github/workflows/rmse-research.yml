@@ -1,0 +1,74 @@
+name: RMSE research
+
+# Walk-forward test of neighbour-market, gas/CO2 and peak-focused variants (tools/rmse_research.py).
+on:
+  workflow_dispatch:   # Actions tab -> RMSE research -> Run workflow (~1h45: the fetch is slow)
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - run: python tools/rmse_research.py fetch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: data
+          path: |
+            history_ext.csv
+            fuel_daily.csv
+
+  year:
+    needs: fetch
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        year: [2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with: {name: data}
+      - run: python tools/rmse_research.py year ${{ matrix.year }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rmse-${{ matrix.year }}
+          path: rmse_${{ matrix.year }}.csv
+
+  report:
+    needs: year
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with: {pattern: "rmse-*", merge-multiple: true}
+      - run: python tools/rmse_research.py report
+      - run: cat rmse_research.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rmse-report
+          path: rmse_research.md
+
+  v5-check:
+    # The daily job's exact setup (update -> all stored history, daily retrain), v4 vs v5.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest -q tests
+      - run: python -m pricefc update
+      - run: python tools/v5_check.py 2026-08-01
+      - run: python -m pricefc forecast --allow-missing && cat forecasts/latest.csv
