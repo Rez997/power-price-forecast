@@ -317,6 +317,50 @@ def _md(rows):
     return "\n".join(lines)
 
 
+def cmd_explore():
+    """What do the ENTSO-E data look like around the hours v5 gets badly wrong?"""
+    e = _read("entsoe_hourly.csv")
+    p = pd.concat([_read(f) for f in sorted(Path(".").glob("v6_[0-9]*.csv"))]).sort_index()
+    p = p[p.variant == "v5"]
+    df = pd.DataFrame(index=e.index)
+    add_v6(df, e)
+    x = df.reindex(p.index)
+    err = p.actual - p.forecast  # > 0: price came out higher than forecast
+    sq = err ** 2
+    top = sq >= sq.quantile(0.95)
+    out = ["# What the ENTSO-E data show around v5's big errors\n",
+           f"v5 walk-forward errors, {p.index.min().date()} – {p.index.max().date()}, {len(p)} hours. "
+           "'top 5 %' = the 5 % of hours with the largest squared error "
+           f"({100 * sq[top].sum() / sq.sum():.0f}% of all squared error); "
+           f"in {100 * (err[top] > 0).mean():.0f}% of them the price came out higher than forecast.\n",
+           "## Coverage\n", "| column | from | missing in test hours |", "|---|---|---|"]
+    for c in e:
+        s = e[c].dropna()
+        out.append(f"| {c} | {s.index.min().date() if len(s) else '–'} | {100 * x[c].isna().mean() if c in x else 100:.0f}% |"
+                   if c in x else f"| {c} | {s.index.min().date() if len(s) else '–'} | – |")
+    out += ["\n## Top-5 % error hours vs the rest, and correlation with the signed error\n",
+            "| feature | mean, top 5 % | mean, rest | corr with error | corr, top 5 % only |", "|---|---|---|---|---|"]
+    for c in x:
+        if x[c].notna().mean() < 0.3:
+            continue
+        out.append(f"| {c} | {x.loc[top, c].mean():.0f} | {x.loc[~top, c].mean():.0f} | "
+                   f"{x[c].corr(err):+.2f} | {x.loc[top, c].corr(err[top]):+.2f} |")
+    day = p.index.tz_convert(config.TZ).date
+    daily = pd.DataFrame({"RMSE": sq.groupby(day).mean() ** 0.5, "bias": err.groupby(day).mean(),
+                          "max price": p.actual.groupby(day).max()})
+    for c in ["de_out_total", "de_out_forced", "fr_out_nuclear", "d_de_out_total", "d_nb_residual", "d_FR_resid_fc"]:
+        if c in x:
+            daily[c] = x[c].groupby(day).mean()
+    worst = daily.sort_values("RMSE", ascending=False).head(15)
+    out += ["\n## 15 worst days for v5 (daily means)\n",
+            "| day | " + " | ".join(worst.columns) + " |", "|---" * (len(worst.columns) + 1) + "|"]
+    out += [f"| {d} | " + " | ".join("–" if pd.isna(v) else f"{v:.0f}" for v in r) + " |"
+            for d, r in worst.iterrows()]
+    text = "\n".join(out)
+    Path("entsoe_explore.md").write_text(text)
+    print(text)
+
+
 def cmd_report():
     p = pd.concat([_read(f) for f in sorted(Path(".").glob("v6_[0-9]*.csv"))]).sort_index()
     n = p.groupby(level=0).variant.nunique()
@@ -340,4 +384,4 @@ def cmd_report():
 
 if __name__ == "__main__":
     cmd = sys.argv[1]
-    {"fetch": cmd_fetch, "prep": cmd_prep, "report": cmd_report}.get(cmd, lambda: cmd_year(int(sys.argv[2])))()
+    {"fetch": cmd_fetch, "prep": cmd_prep, "report": cmd_report, "explore": cmd_explore}.get(cmd, lambda: cmd_year(int(sys.argv[2])))()

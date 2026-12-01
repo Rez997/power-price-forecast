@@ -88,9 +88,17 @@ jobs:
       - run: pip install -r requirements.txt
       - uses: actions/download-artifact@v4
         with: {pattern: "v6-*", merge-multiple: true}
+      - uses: actions/download-artifact@v4
+        with:
+          name: entsoe
+          run-id: ${{ env.ENTSOE_RUN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
       - run: python tools/entsoe_research.py report
-      - run: cat entsoe_research.md >> "$GITHUB_STEP_SUMMARY"
+      - run: python tools/entsoe_research.py explore
+      - run: cat entsoe_research.md entsoe_explore.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: entsoe-report
-          path: entsoe_research.md
+          path: |
+            entsoe_research.md
+            entsoe_explore.md
