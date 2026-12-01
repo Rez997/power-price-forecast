@@ -1,3 +1,5 @@
+import time
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -198,3 +200,19 @@ def test_market_inputs_only_use_data_known_before_the_auction():
     pd.testing.assert_frame_equal(rows[cols], feats2.loc[rows.index, cols])
     assert rows.gas.iloc[0] == daily.gas[pd.Timestamp(day) - pd.Timedelta(days=2)]
     assert rows.FR_lag24.notna().all() and rows.flow_net_lag48.notna().all()
+
+
+def test_forecast_file_is_kept_and_every_run_is_archived(tmp_path, monkeypatch):
+    from pricefc import cli
+    hist = synthetic_history(days=60)
+    first = cli._run_forecast(hist, "2026-11-01", tmp_path)
+    kept = (tmp_path / "2026-11-01.csv").read_text()
+    changed = hist.copy()
+    changed["wind_on"] = changed.wind_on * 1.5
+    time.sleep(1.1)  # archive names carry the time to the second
+    second = cli._run_forecast(changed, "2026-11-01", tmp_path)
+    assert first == second == 0
+    assert (tmp_path / "2026-11-01.csv").read_text() == kept
+    assert len(list((tmp_path / "archive").glob("2026-11-01_*.csv"))) == 2
+    cli._run_forecast(changed, "2026-11-01", tmp_path, replace=True)
+    assert (tmp_path / "2026-11-01.csv").read_text() != kept

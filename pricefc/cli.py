@@ -62,7 +62,13 @@ def forecast_path(day: str):
     return config.FORECAST_DIR / f"{day}.csv"
 
 
-def _run_forecast(history, day, out_dir, extra=None, allow_missing=False) -> int:
+def _run_forecast(history, day, out_dir, extra=None, allow_missing=False, replace=False) -> int:
+    """Forecast `day` into out_dir/<day>.csv.
+
+    Every forecast is also kept, never overwritten, as out_dir/archive/<day>_<made at>.csv.
+    An existing <day>.csv (the one that is scored and sent) is replaced only with
+    replace=True, so a later run cannot swap in a forecast made with more information.
+    """
     feats = build(history, market.load())
     start, _ = model.day_bounds(day)
     fitted = model.train(feats, start)
@@ -85,7 +91,13 @@ def _run_forecast(history, day, out_dir, extra=None, allow_missing=False) -> int
         "generated_at": pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%dT%H:%MZ"),
         **(extra or {}),
     })
-    out_dir.mkdir(parents=True, exist_ok=True)
+    archive = out_dir / "archive"
+    archive.mkdir(parents=True, exist_ok=True)
+    stamp = pd.Timestamp.now(tz="UTC").strftime("%Y%m%dT%H%M%SZ")
+    out.to_csv(archive / f"{day}_{stamp}.csv", index=False)
+    if (out_dir / f"{day}.csv").exists() and not replace:
+        print(f"{out_dir / f'{day}.csv'} exists, kept; this run is in {archive.name}/ only")
+        return 0
     out.to_csv(out_dir / f"{day}.csv", index=False)
     out.to_csv(out_dir / "latest.csv", index=False)
     print(f"{out_dir.name} forecast for {day}: mean {out.forecast.mean():.2f} EUR/MWh, "
@@ -101,7 +113,7 @@ def _run_forecast(history, day, out_dir, extra=None, allow_missing=False) -> int
 def cmd_forecast(args) -> int:
     day = args.day or _tomorrow()
     return _run_forecast(data.load_history(), day, config.FORECAST_DIR,
-                         allow_missing=args.allow_missing)
+                         allow_missing=args.allow_missing, replace=getattr(args, "replace", False))
 
 
 def early_path(day: str):
@@ -123,9 +135,11 @@ def cmd_early(args) -> int:
     inputs, load_fallback = weather.early_inputs(history, w, day)
     if load_fallback:
         print("SMARD load forecast for the day is not published yet; using last week's load")
+    # Before the auction a newer early forecast may replace the day's file; after it
+    # (--force) the run is archived only, so the scored early forecast stays pre-auction.
     return _run_forecast(inputs, day, config.EARLY_DIR,
                          extra={"load_from_last_week": load_fallback},
-                         allow_missing=True)
+                         allow_missing=True, replace=now < close)
 
 
 def _negative_scores(f: pd.DataFrame, actual: pd.Series) -> dict:
@@ -296,6 +310,8 @@ def main(argv=None) -> int:
     f.add_argument("--day", help="local date YYYY-MM-DD (default: tomorrow)")
     f.add_argument("--allow-missing", action="store_true",
                    help="exit 0 if tomorrow's inputs are not published yet")
+    f.add_argument("--replace", action="store_true",
+                   help="replace an existing forecast file for the day (old one stays in archive/)")
     e = sub.add_parser("early")
     e.add_argument("--day", help="local date YYYY-MM-DD (default: tomorrow)")
     e.add_argument("--force", action="store_true", help="run even after the auction closed")
