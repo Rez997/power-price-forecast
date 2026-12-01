@@ -1,0 +1,96 @@
+name: ENTSO-E research
+
+# v6: do plant outages, neighbours' forecasts and NTC from ENTSO-E lower the error?
+# (tools/entsoe_research.py). Base data comes from an Early backtest run's `data` artifact.
+on:
+  workflow_dispatch:
+    inputs:
+      data_run:
+        description: "Early backtest run id whose data-* artifacts to use"
+        required: true
+      entsoe_run:
+        description: "Optional: reuse the entsoe artifact of this earlier run instead of fetching again"
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  DATA_RUN: ${{ inputs.data_run }}
+  ENTSOE_RUN: ${{ inputs.entsoe_run || github.run_id }}
+
+jobs:
+  fetch:
+    if: ${{ !inputs.entsoe_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt entsoe-py==1.0.0
+      - name: Fetch ENTSO-E data
+        env:
+          # Accept either spelling of the secret's name.
+          ENTSOE_API_KEY: ${{ secrets.ENTSOE_API_KEY || secrets.ENTSONE_API_KEY }}
+        run: |
+          if [ -z "$ENTSOE_API_KEY" ]; then echo "ENTSO-E key secret not found"; exit 1; fi
+          echo "ENTSO-E key found (${#ENTSOE_API_KEY} characters)"
+          python tools/entsoe_research.py fetch
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: entsoe
+          path: |
+            entsoe_hourly.csv
+            entsoe_raw/
+
+  year:
+    needs: fetch
+    if: ${{ !cancelled() && (needs.fetch.result == 'success' || needs.fetch.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        year: [2022, 2023, 2024, 2025, 2026]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: entsoe
+          run-id: ${{ env.ENTSOE_RUN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "data-*"
+          merge-multiple: true
+          run-id: ${{ env.DATA_RUN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: python tools/entsoe_research.py year ${{ matrix.year }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v6-${{ matrix.year }}
+          path: v6_${{ matrix.year }}.csv
+
+  report:
+    needs: year
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with: {pattern: "v6-*", merge-multiple: true}
+      - run: python tools/entsoe_research.py report
+      - run: cat entsoe_research.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: entsoe-report
+          path: entsoe_research.md

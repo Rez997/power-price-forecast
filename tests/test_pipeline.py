@@ -1,3 +1,5 @@
+import time
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -198,3 +200,37 @@ def test_market_inputs_only_use_data_known_before_the_auction():
     pd.testing.assert_frame_equal(rows[cols], feats2.loc[rows.index, cols])
     assert rows.gas.iloc[0] == daily.gas[pd.Timestamp(day) - pd.Timedelta(days=2)]
     assert rows.FR_lag24.notna().all() and rows.flow_net_lag48.notna().all()
+
+
+def test_forecast_file_is_kept_and_every_run_is_archived(tmp_path, monkeypatch):
+    from pricefc import cli
+    hist = synthetic_history(days=60)
+    first = cli._run_forecast(hist, "2026-11-01", tmp_path)
+    kept = (tmp_path / "2026-11-01.csv").read_text()
+    changed = hist.copy()
+    changed["wind_on"] = changed.wind_on * 1.5
+    time.sleep(1.1)  # archive names carry the time to the second
+    second = cli._run_forecast(changed, "2026-11-01", tmp_path)
+    assert first == second == 0
+    assert (tmp_path / "2026-11-01.csv").read_text() == kept
+    assert len(list((tmp_path / "archive").glob("2026-11-01_*.csv"))) == 2
+    cli._run_forecast(changed, "2026-11-01", tmp_path, replace=True)
+    assert (tmp_path / "2026-11-01.csv").read_text() != kept
+
+
+def test_early_final_needs_real_load_or_late_morning(tmp_path, monkeypatch):
+    from pricefc import cli
+    monkeypatch.setattr(config, "EARLY_DIR", tmp_path)
+
+    def write(made, lastweek):
+        pd.DataFrame({"time": ["2026-12-02 00:00+0100"], "forecast": [1.0],
+                      "generated_at": [made], "load_from_last_week": [lastweek]}).to_csv(
+            tmp_path / "2026-12-02.csv", index=False)
+
+    assert not cli._early_final("2026-12-02")
+    write("2026-12-01T01:32Z", True)       # 02:32 Berlin, last week's load
+    assert not cli._early_final("2026-12-02")
+    write("2026-12-01T06:00Z", False)      # SMARD load already published
+    assert cli._early_final("2026-12-02")
+    write("2026-12-01T09:30Z", True)       # 10:30 Berlin
+    assert cli._early_final("2026-12-02")

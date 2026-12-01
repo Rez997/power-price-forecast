@@ -33,7 +33,12 @@ HEADERS = {"User-Agent": "power-price-forecast"}
 
 def _ec(path: str, params: dict):
     for attempt in range(6):
-        r = requests.get(f"{EC_URL}/{path}", params=params, headers=HEADERS, timeout=120)
+        try:
+            r = requests.get(f"{EC_URL}/{path}", params=params, headers=HEADERS, timeout=120)
+        except requests.RequestException as e:  # timeouts happen on long back-fills
+            print(f"Energy-Charts {path}: {type(e).__name__}, retrying")
+            time.sleep(15 * (attempt + 1))
+            continue
         if r.status_code == 429:  # Energy-Charts rate-limits bursts
             time.sleep(int(r.headers.get("Retry-After", 0) or 0) or 15 * (attempt + 1))
             continue
@@ -42,7 +47,7 @@ def _ec(path: str, params: dict):
             return None
         r.raise_for_status()
         return r.json()
-    raise RuntimeError(f"Energy-Charts {path} rate limit")
+    raise RuntimeError(f"Energy-Charts {path} kept failing")
 
 
 def _chunks(start: pd.Timestamp, end: pd.Timestamp, days: int):
