@@ -98,9 +98,12 @@ def _coverage(name, w):
 
 
 def cmd_fetch():
-    import backtest_long
+    from pricefc import data, smard
     t0 = time.time()
-    hist = backtest_long.long_history()  # writes history_long.csv
+    # DE-LU only (from Oct 2018): enough for 3-year training windows from 2022 on.
+    hist = data.merge(data.load_history(), smard.fetch_all(MARKET_START - pd.Timedelta(days=120)))
+    hist = hist[hist.index >= pd.Timestamp("2018-10-01", tz=config.TZ).tz_convert("UTC")]
+    hist.to_csv("history_long.csv")
     end = hist.index.max()
     print(f"SMARD done {time.time() - t0:.0f}s", flush=True)
     for suffix_name, suffix in LEADS.items():  # quick probe first, so a bad name fails fast
