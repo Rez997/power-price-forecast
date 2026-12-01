@@ -2,14 +2,10 @@ name: RMSE research
 
 # Walk-forward test of neighbour-market, gas/CO2 and peak-focused variants (tools/rmse_research.py).
 on:
-  push:
-    branches: [claude/project-thread-ehc8do]
-    paths: [tools/rmse_research.py, tools/v5_check.py, pricefc/**, .github/workflows/rmse-research.yml]
-  workflow_dispatch:
+  workflow_dispatch:   # Actions tab -> RMSE research -> Run workflow (~1h45: the fetch is slow)
 
 jobs:
   fetch:
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
@@ -48,7 +44,7 @@ jobs:
 
   report:
     needs: year
-    if: always() && github.event_name == 'workflow_dispatch'
+    if: always()
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -67,7 +63,6 @@ jobs:
   v5-check:
     # The daily job's exact setup (update -> all stored history, daily retrain), v4 vs v5.
     runs-on: ubuntu-latest
-    if: github.event_name == 'push'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

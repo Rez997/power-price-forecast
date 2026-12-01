@@ -55,6 +55,10 @@ The notebook trained the model **once** on data before August 2026. The `pricefc
 
 A GitHub Actions workflow (`.github/workflows/daily-forecast.yml`) runs this every two hours and commits the results; `.github/workflows/tune.yml` runs the tuning round on Sundays.
 
+### v5: neighbouring markets, gas and carbon (Dec 2026)
+
+Besides SMARD, `python -m pricefc update` now stores day-ahead prices of 11 neighbouring zones and German cross-border flows (Energy-Charts, `data/market.csv`) and TTF gas / EU carbon closes (Yahoo, `data/fuel_daily.csv`). For day D the model only uses what is known before the 12:00 auction on D-1: neighbour prices of D-1, flows of D-2, gas/carbon settlement of D-2. Each retrain fits a Huber and a squared-error LightGBM and averages them. RMSE 1 Aug – 1 Dec 2026: **30.0 → 27.3 €/MWh (17.5 % → 15.9 % of the median price)**. Details and the 10-year test: [docs/rmse_research.md](docs/rmse_research.md).
+
 ### Two forecasts per day
 
 | Forecast | Wind/solar input | Made | Folder |
