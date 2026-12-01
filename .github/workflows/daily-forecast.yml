@@ -8,6 +8,10 @@ on:
     # later runs skip it. Each run also pulls new prices and scores past forecasts.
     - cron: "15 */2 * * *"
     # Soon after the 12:00 auction result (~12:45 Berlin), for the accuracy report.
+    # Late-morning early forecast, before the 12:00 auction (UTC; 09:30/10:30 Berlin in
+    # winter, 10:30/11:30 in summer); two runs because GitHub can delay cron jobs.
+    - cron: "30 8 * * *"
+    - cron: "30 9 * * *"
     - cron: "5 12 * * *"
     - cron: "35 12 * * *"
   workflow_dispatch:

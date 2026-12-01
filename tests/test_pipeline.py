@@ -216,3 +216,21 @@ def test_forecast_file_is_kept_and_every_run_is_archived(tmp_path, monkeypatch):
     assert len(list((tmp_path / "archive").glob("2026-11-01_*.csv"))) == 2
     cli._run_forecast(changed, "2026-11-01", tmp_path, replace=True)
     assert (tmp_path / "2026-11-01.csv").read_text() != kept
+
+
+def test_early_final_needs_real_load_or_late_morning(tmp_path, monkeypatch):
+    from pricefc import cli
+    monkeypatch.setattr(config, "EARLY_DIR", tmp_path)
+
+    def write(made, lastweek):
+        pd.DataFrame({"time": ["2026-12-02 00:00+0100"], "forecast": [1.0],
+                      "generated_at": [made], "load_from_last_week": [lastweek]}).to_csv(
+            tmp_path / "2026-12-02.csv", index=False)
+
+    assert not cli._early_final("2026-12-02")
+    write("2026-12-01T01:32Z", True)       # 02:32 Berlin, last week's load
+    assert not cli._early_final("2026-12-02")
+    write("2026-12-01T06:00Z", False)      # SMARD load already published
+    assert cli._early_final("2026-12-02")
+    write("2026-12-01T09:30Z", True)       # 10:30 Berlin
+    assert cli._early_final("2026-12-02")

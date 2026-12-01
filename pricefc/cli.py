@@ -202,7 +202,10 @@ def cmd_daily(args) -> int:
     try:  # keep weather current every run (first run back-fills the archive)
         from . import weather
         weather.update(data.load_history().index.min())
-        if not early_path(day).exists():
+        # The early forecast is made in the first run of the day as a backup, then remade
+        # in a late-morning run (before the 12:00 auction) once SMARD has D's load forecast
+        # and the weather is fresher: about 7 % lower RMSE (docs/backtest_early.md).
+        if not early_path(day).exists() or not _early_final(day):
             args.force, args.offline = False, True
             cmd_early(args)
     except Exception as e:  # a weather outage must not stop the SMARD forecast
@@ -218,6 +221,26 @@ def cmd_daily(args) -> int:
     return rc
 
 
+EARLY_FINAL_HOUR = 10  # Europe/Berlin: an early forecast made from then on is the final one
+
+
+def _early_final(day: str) -> bool:
+    """The early forecast for `day` is final: made with D's real load forecast or late in the morning."""
+    path = early_path(day)
+    if not path.exists():
+        return False
+    f = pd.read_csv(path, nrows=1)
+    made = pd.Timestamp(f.generated_at.iloc[0]).tz_convert(config.TZ)
+    with_load = "load_from_last_week" in f and not bool(f.load_from_last_week.iloc[0])
+    return with_load or made.hour >= EARLY_FINAL_HOUR
+
+
+def _auction_closed(day: str) -> bool:
+    close = (pd.Timestamp(day) - pd.Timedelta(days=1)).tz_localize(config.TZ) \
+        + pd.Timedelta(hours=config.AUCTION_CLOSE_HOUR)
+    return pd.Timestamp.now(tz=config.TZ) >= close
+
+
 def _notify_once(day: str) -> None:
     """Send the day's forecast to Telegram once: the early one, or the late one if no early exists."""
     from . import notify
@@ -225,6 +248,9 @@ def _notify_once(day: str) -> None:
         return
     path, early = _sent_version(day)
     if path is None:
+        return
+    if early and not _early_final(day) and not _auction_closed(day):
+        print(f"early forecast for {day} is the overnight backup; sending the late-morning one")
         return
     try:
         if notify.send_forecast(path, day, early):
