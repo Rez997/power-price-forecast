@@ -26,7 +26,7 @@ The weather -> generation mapping and the price model are refitted weekly, only 
 before the test week, on archive weather (as in production, where weather.csv holds past
 weather from the archive and tomorrow's from the live forecast).
 
-    fetch    SMARD history, market data, weather (archive + previous runs)
+    fetch X  X = smard | prices | flows | archive | d1 | d2 (separate jobs, they are slow)
     year Y   walk forward over year Y, write pred_Y.csv
     report   tables per variant, per year and for recent months -> backtest_early.md
 """
@@ -97,34 +97,70 @@ def _coverage(name, w):
     print(f"{name}: {len(w)} hours, complete from {first}, complete share {100 * full.mean():.1f}%", flush=True)
 
 
-def cmd_fetch():
+PREVIOUS_START = pd.Timestamp("2024-02-01", tz="UTC")  # previous-run weather exists from ~Mar 2024
+
+
+def _end():
+    return pd.Timestamp.now(tz="UTC").normalize() + pd.Timedelta(days=1)
+
+
+def fetch_smard():
     from pricefc import data, smard
-    t0 = time.time()
     # DE-LU only (from Oct 2018): enough for 3-year training windows from 2022 on.
     hist = data.merge(data.load_history(), smard.fetch_all(MARKET_START - pd.Timedelta(days=120)))
     hist = hist[hist.index >= pd.Timestamp("2018-10-01", tz=config.TZ).tz_convert("UTC")]
     hist.to_csv("history_long.csv")
-    end = hist.index.max()
-    print(f"SMARD done {time.time() - t0:.0f}s", flush=True)
-    for suffix_name, suffix in LEADS.items():  # quick probe first, so a bad name fails fast
-        w = fetch_previous(pd.Timestamp("2024-06-01", tz="UTC"), pd.Timestamp("2024-06-02", tz="UTC"), suffix)
-        _coverage(f"probe previous {suffix_name}", w)
-    w = weather.fetch_archive(WEATHER_START, end)
-    w.to_csv("w_archive.csv")
-    _coverage("archive", w)
-    for name, suffix in LEADS.items():
-        w = fetch_previous(WEATHER_START, end, suffix)
-        w.to_csv(f"w_{name}.csv")
-        _coverage(f"previous {name}", w)
-    print(f"weather done {time.time() - t0:.0f}s", flush=True)
+    print(f"SMARD: {hist.index.min()} – {hist.index.max()}", flush=True)
     daily = market.fetch_daily(MARKET_START.tz_localize(None) - pd.Timedelta(days=30))
     daily.index.name = "date"
     daily.to_csv("fuel_long.csv")
     print(f"gas/CO2: {daily.dropna().index.min()} – {daily.index.max()}", flush=True)
-    hourly = market.fetch_hourly(MARKET_START, end + pd.Timedelta(days=2))
-    hourly.index.name = "time"
-    hourly.to_csv("market_long.csv", float_format="%.2f")
-    print(f"market: {len(hourly)} hours, {hourly.shape[1]} columns, {time.time() - t0:.0f}s", flush=True)
+
+
+def fetch_weather(which):
+    if which == "archive":
+        w = weather.fetch_archive(WEATHER_START, _end())
+    else:
+        w = fetch_previous(PREVIOUS_START, _end(), LEADS[which])
+    w.to_csv(f"w_{which}.csv")
+    _coverage(which, w)
+
+
+def fetch_market(part):
+    """Neighbour prices or cross-border flows, Energy-Charts (slow: separate jobs)."""
+    cols = {}
+    if part == "prices":
+        for z in market.ZONES:
+            parts = [pd.Series(j["price"], index=pd.to_datetime(j["unix_seconds"], unit="s", utc=True), dtype=float)
+                     for a, b in market._chunks(MARKET_START, _end(), 180)
+                     if (j := market._ec("price", {"bzn": z, "start": a, "end": b})) and j.get("price")]
+            if parts:
+                cols[f"p_{z}"] = market._hourly(pd.concat(parts))
+            print(f"  {z}: {len(cols.get(f'p_{z}', []))} hours", flush=True)
+    else:
+        for path, prefix in [("cbpf", "flow"), ("cbet", "sched")]:
+            parts = []
+            for a, b in market._chunks(MARKET_START, _end(), 60):
+                j = market._ec(path, {"country": "de", "start": a, "end": b})
+                if not j:
+                    continue
+                idx = pd.to_datetime(j["unix_seconds"], unit="s", utc=True)
+                parts.append(pd.DataFrame({
+                    f"{prefix}_{c['name'].lower().replace(' ', '_')}": pd.Series(c["data"], index=idx, dtype=float)
+                    for c in j.get("countries", []) if c.get("data")}))
+            d = pd.concat(parts)
+            d = d[~d.index.duplicated()]
+            for c in d:
+                cols[c] = d[c].groupby(d.index.floor("h")).mean()
+            print(f"  {path}: {len(d)} rows", flush=True)
+    df = pd.DataFrame(cols)
+    df.index.name = "time"
+    df.to_csv(f"market_{part}.csv", float_format="%.2f")
+
+
+def _market():
+    parts = [_read(f) for f in ["market_prices.csv", "market_flows.csv"] if Path(f).exists()]
+    return pd.concat(parts, axis=1) if parts else pd.DataFrame()
 
 
 # ---------------------------------------------------------------- walk forward
@@ -165,7 +201,7 @@ def _predict(fitted, risk, feats, day, variant):
 
 def cmd_year(year: int):
     hist = _read("history_long.csv")
-    mk = (_read("market_long.csv"), _read("fuel_long.csv", daily=True))
+    mk = (_market(), _read("fuel_long.csv", daily=True))
     w = {"archive": _read("w_archive.csv")}
     for name in LEADS:
         w[name] = _read(f"w_{name}.csv")
@@ -309,7 +345,13 @@ def cmd_report():
 if __name__ == "__main__":
     cmd = sys.argv[1]
     if cmd == "fetch":
-        cmd_fetch()
+        part = sys.argv[2]
+        if part == "smard":
+            fetch_smard()
+        elif part in ("prices", "flows"):
+            fetch_market(part)
+        else:
+            fetch_weather(part)
     elif cmd == "year":
         cmd_year(int(sys.argv[2]))
     elif cmd == "report":

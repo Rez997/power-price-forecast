@@ -265,7 +265,8 @@ def variants(groups):
 
 def cmd_year(year: int):
     hist = _read("history_long.csv")
-    mk = (_read("market_long.csv"), _read("fuel_long.csv", daily=True))
+    market = pd.concat([_read(f) for f in ["market_prices.csv", "market_flows.csv"] if Path(f).exists()], axis=1)
+    mk = (market, _read("fuel_long.csv", daily=True))
     feats = build(hist, mk)
     groups = add_v6(feats, _read("entsoe_hourly.csv"))
     print({k: len(v) for k, v in groups.items()}, flush=True)
