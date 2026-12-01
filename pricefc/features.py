@@ -1,12 +1,16 @@
-"""Feature engineering for model v3/v4: learn the change vs. the same hour yesterday.
+"""Feature engineering for model v3/v4/v5: learn the change vs. the same hour yesterday.
 
 Every input is known before the day-ahead auction closes (12:00 on D-1):
 day-ahead forecasts of wind, solar and load for day D, and prices up to day D-1.
+v5 adds neighbouring markets, cross-border flows, gas and carbon (pricefc/market.py):
+neighbour prices of D-1, flows of D-2 and the gas/carbon settlement of D-2.
 """
 
+import numpy as np
 import pandas as pd
 
 from . import config
+from .market import BORDERS, ZONES
 
 # Inputs that must be present for a forecast; the v4 extras may be missing (e.g. a gap
 # in last week's prices) and LightGBM then routes those rows by its learned default.
@@ -22,6 +26,16 @@ FEATURES = [
     "yday_mean", "yday_max", "yday_min", "lag24_vs_yday_mean",
     "rl_day_mean", "rl_day_max", "rl_vs_day_mean", "rl_ramp", "d_rl_day_mean",
 ]
+# v5: gas and carbon (settlement of D-2)
+FUEL_FEATURES = ["gas", "gas_chg", "gas_chg_week", "gas_cost_vs_lag24", "gas_cost_vs_yday_max",
+                 "co2_ret", "co2_ret_week"]
+# v5: neighbour prices of D-1 and their spread to Germany
+NEIGHBOUR_FEATURES = [f"{z}_{k}" for z in ZONES for k in ("lag24", "spread24")] \
+    + ["nb_spread_mean", "nb_chg_mean", "nb_vs_de_chg"]
+# v5: physical flows and scheduled exchanges of D-2
+FLOW_FEATURES = [f"{p}_{k}" for p in ("flow", "sched") for k in ("net_lag48", "net_d2_mean")] \
+    + [f"{p}_{b}_lag48" for p in ("flow", "sched") for b in BORDERS]
+FEATURES = FEATURES + FUEL_FEATURES + NEIGHBOUR_FEATURES + FLOW_FEATURES
 DRIVERS = ["wind_on", "wind_off", "solar", "load", "residual_load"]
 
 
@@ -30,8 +44,10 @@ def _lag(s: pd.Series, hours: int) -> pd.Series:
     return s.shift(freq=f"{hours}h").reindex(s.index)
 
 
-def build(history: pd.DataFrame) -> pd.DataFrame:
-    df = history.copy()
+def build(history: pd.DataFrame, market=None) -> pd.DataFrame:
+    """Features for every hour. `market` = (hourly, daily) from market.load(); without it
+    the v5 inputs are empty and the model routes them as missing."""
+    df = history[config.COLUMNS].copy()
     # Make sure the index is a gap-free hourly grid so tomorrow's rows exist too.
     full = pd.date_range(df.index.min(), df.index.max(), freq="h", tz="UTC")
     df = df.reindex(full)
@@ -61,4 +77,47 @@ def build(history: pd.DataFrame) -> pd.DataFrame:
     df["rl_ramp"] = df.residual_load - _lag(df.residual_load, 1)
     df["d_rl_day_mean"] = df.rl_day_mean - _lag(df.rl_day_mean, 24)
     df["target"] = df.price - df.price_lag_24
+    hourly, daily = market if market is not None else (pd.DataFrame(), pd.DataFrame())
+    _add_market(df, hourly.reindex(df.index), daily, day)
     return df
+
+
+def _daily_known(s: pd.Series, day: pd.DatetimeIndex, lag_days: int) -> np.ndarray:
+    """Last close on or before local day D - lag_days, for every row's day D."""
+    s = s.dropna()
+    if s.empty:
+        return np.full(len(day), np.nan)
+    cal = pd.date_range(min(s.index.min(), day.min()), day.max(), freq="D")
+    return s.reindex(cal).ffill().reindex(day - pd.Timedelta(days=lag_days)).to_numpy()
+
+
+def _col(frame: pd.DataFrame, name: str, index) -> pd.Series:
+    return frame[name] if name in frame else pd.Series(np.nan, index=index)
+
+
+def _add_market(df: pd.DataFrame, hourly: pd.DataFrame, daily: pd.DataFrame, day) -> None:
+    gas, co2 = _col(daily, "gas", daily.index), _col(daily, "co2", daily.index)
+    df["gas"] = _daily_known(gas, day, 2)
+    df["gas_chg"] = df.gas - _daily_known(gas, day, 3)
+    df["gas_chg_week"] = df.gas - _daily_known(gas, day, 9)
+    # Fuel cost of a ~50 % efficient gas plant vs yesterday's price
+    df["gas_cost_vs_lag24"] = 2 * df.gas - df.price_lag_24
+    df["gas_cost_vs_yday_max"] = 2 * df.gas - df.yday_max
+    co2_d2 = _daily_known(co2, day, 2)
+    df["co2_ret"] = np.log(co2_d2 / _daily_known(co2, day, 3))
+    df["co2_ret_week"] = np.log(co2_d2 / _daily_known(co2, day, 9))
+    for z in ZONES:
+        p = _col(hourly, f"p_{z}", df.index)
+        df[f"{z}_lag24"] = _lag(p, 24)
+        df[f"{z}_spread24"] = df.price_lag_24 - df[f"{z}_lag24"]
+        df[f"_{z}_chg"] = df[f"{z}_lag24"] - _lag(p, 48)
+    df["nb_spread_mean"] = df[[f"{z}_spread24" for z in ZONES]].mean(axis=1)
+    df["nb_chg_mean"] = df[[f"_{z}_chg" for z in ZONES]].mean(axis=1)
+    df["nb_vs_de_chg"] = df.nb_chg_mean - (df.price_lag_24 - _lag(df.price, 48))
+    df.drop(columns=[f"_{z}_chg" for z in ZONES], inplace=True)
+    for prefix in ("flow", "sched"):
+        net = _col(hourly, f"{prefix}_sum", df.index)
+        df[f"{prefix}_net_lag48"] = _lag(net, 48)
+        df[f"{prefix}_net_d2_mean"] = _lag(net.groupby(np.asarray(day)).transform("mean"), 48)
+        for b in BORDERS:
+            df[f"{prefix}_{b}_lag48"] = _lag(_col(hourly, f"{prefix}_{b}", df.index), 48)

@@ -43,10 +43,32 @@ def train(feats: pd.DataFrame, until: pd.Timestamp,
     train_df = feats[feats.index < until].dropna(subset=CORE_FEATURES + ["target"])
     if window_days:
         train_df = train_df[train_df.index >= until - pd.Timedelta(days=window_days)]
-    model = LGBMRegressor(**params)
     w = recency_weights(train_df.index, until, half_life_days)
-    model.fit(train_df[FEATURES], train_df.target, sample_weight=w)
-    return model
+    members = []
+    for i, objective in enumerate(config.ENSEMBLE_OBJECTIVES):
+        p = dict(params, random_state=i)
+        if objective != p.get("objective", "huber"):
+            p["objective"] = objective
+            if objective != "huber":
+                p.pop("alpha", None)
+        m = LGBMRegressor(**p)
+        m.fit(train_df[FEATURES], train_df.target, sample_weight=w)
+        members.append(m)
+    return Ensemble(members)
+
+
+class Ensemble:
+    """Average of LightGBM models with different losses (Huber + squared error).
+
+    Huber is robust to spikes, squared error chases them; the average had the lowest
+    RMSE in the 10-year walk-forward test (docs/rmse_research.md).
+    """
+
+    def __init__(self, members):
+        self.members = members
+
+    def predict(self, X):
+        return np.mean([m.predict(X) for m in self.members], axis=0)
 
 
 def predict_day(model, feats: pd.DataFrame, day) -> pd.DataFrame:

@@ -169,4 +169,32 @@ def test_train_uses_active_settings(tmp_path, monkeypatch):
         '{"half_life_days": 30, "window_days": 60, "lgbm": {"n_estimators": 7}}')
     feats = build(synthetic_history())
     m = model.train(feats, model.day_bounds("2026-10-30")[0])
-    assert m.n_estimators == 7
+    assert [x.n_estimators for x in m.members] == [7, 7]
+    assert [x.objective for x in m.members] == ["huber", "regression"]
+
+
+def test_market_inputs_only_use_data_known_before_the_auction():
+    """Neighbour prices from D-1, flows from D-2, gas/carbon from the D-2 settlement."""
+    hist = synthetic_history()
+    idx = hist.index
+    hourly = pd.DataFrame({"p_FR": np.arange(len(idx), dtype=float), "flow_sum": 1.0,
+                           "flow_france": 2.0}, index=idx)
+    days = pd.date_range("2026-09-01", "2026-11-30", freq="D")
+    daily = pd.DataFrame({"gas": np.arange(len(days), dtype=float) + 30, "co2": 70.0}, index=days)
+    feats = build(hist, (hourly, daily))
+    day = "2026-10-30"
+    start, end = model.day_bounds(day)
+    rows = feats[(feats.index >= start) & (feats.index < end)]
+    # Changing anything from the auction day (D-1, 12:00) on must not change day D's inputs.
+    cut = start - pd.Timedelta(hours=12)
+    h2 = hourly.copy()
+    h2.loc[h2.index >= cut - pd.Timedelta(hours=12)] = -999  # all of D-1 for flows, ...
+    h2["p_FR"] = hourly.p_FR.where(hourly.index < start, -999)  # ... prices only from D on
+    d2 = daily.copy()
+    d2.loc[d2.index >= pd.Timestamp(day) - pd.Timedelta(days=1)] = 999
+    feats2 = build(hist, (h2, d2))
+    from pricefc.features import FLOW_FEATURES, FUEL_FEATURES, NEIGHBOUR_FEATURES
+    cols = FUEL_FEATURES + NEIGHBOUR_FEATURES + FLOW_FEATURES
+    pd.testing.assert_frame_equal(rows[cols], feats2.loc[rows.index, cols])
+    assert rows.gas.iloc[0] == daily.gas[pd.Timestamp(day) - pd.Timedelta(days=2)]
+    assert rows.FR_lag24.notna().all() and rows.flow_net_lag48.notna().all()

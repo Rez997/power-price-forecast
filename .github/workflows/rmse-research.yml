@@ -4,11 +4,12 @@ name: RMSE research
 on:
   push:
     branches: [claude/project-thread-ehc8do]
-    paths: [tools/rmse_research.py, .github/workflows/rmse-research.yml]
+    paths: [tools/rmse_research.py, tools/v5_check.py, pricefc/**, .github/workflows/rmse-research.yml]
   workflow_dispatch:
 
 jobs:
   fetch:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
@@ -47,7 +48,7 @@ jobs:
 
   report:
     needs: year
-    if: always()
+    if: always() && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -62,3 +63,17 @@ jobs:
         with:
           name: rmse-report
           path: rmse_research.md
+
+  v5-check:
+    # The daily job's exact setup (update -> all stored history, daily retrain), v4 vs v5.
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest -q tests
+      - run: python -m pricefc update
+      - run: python tools/v5_check.py 2026-08-01
+      - run: python -m pricefc forecast --allow-missing && cat forecasts/latest.csv

@@ -41,3 +41,6 @@ LGBM_PARAMS = dict(
     min_child_samples=50,
     verbose=-1,
 )
+# v5: every retrain fits one model per loss and averages them (see model.Ensemble).
+# "regression" = squared error, the loss RMSE measures.
+ENSEMBLE_OBJECTIVES = ["huber", "regression"]

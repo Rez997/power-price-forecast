@@ -7,7 +7,7 @@ exactly as the daily job would have done, and then predicts the 24 hours of D.
 import pandas as pd
 from sklearn.metrics import mean_absolute_error
 
-from . import config, model
+from . import config, market, model
 from .features import build
 
 
@@ -19,7 +19,7 @@ def walk_forward(history: pd.DataFrame, start: str, end: str, retrain_every: int
     retrain_every: refit every N days (1 = daily, like production).
     fixed_train:   fit once before `start` and never again (what the notebook did).
     """
-    feats = build(history)
+    feats = build(history, market.load())
     days = pd.date_range(start, end, freq="D", inclusive="left")
     fitted, out = None, []
     for i, day in enumerate(days):

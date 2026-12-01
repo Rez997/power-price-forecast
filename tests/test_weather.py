@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 
 from pricefc import model, weather
-from pricefc.features import FEATURES, build
+from pricefc.features import CORE_FEATURES, FEATURES, build
 
 from test_pipeline import synthetic_history
 
@@ -42,4 +42,5 @@ def test_early_forecast_runs_end_to_end():
     start, _ = model.day_bounds(day)
     pred = model.predict_day(model.train(feats, start), feats, day)
     assert len(pred) == 24 and pred.forecast.notna().all()
-    assert not feats.loc[pred.index, FEATURES].isna().any().any()
+    assert not feats.loc[pred.index, CORE_FEATURES].isna().any().any()
+    assert set(FEATURES) <= set(feats.columns)
