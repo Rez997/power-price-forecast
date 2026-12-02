@@ -28,7 +28,8 @@ ACTIVE = object()  # "use the settings in model/active.json" (see tuning.py)
 def train(feats: pd.DataFrame, until: pd.Timestamp,
           half_life_days=ACTIVE,
           window_days=ACTIVE,
-          params=None) -> LGBMRegressor:
+          params=None,
+          features=None) -> LGBMRegressor:
     """Fit on rows before `until` whose features and target are all known.
 
     Settings not passed explicitly come from the self-tuned model/active.json,
@@ -40,6 +41,7 @@ def train(feats: pd.DataFrame, until: pd.Timestamp,
         half_life_days = active["half_life_days"] if half_life_days is ACTIVE else half_life_days
         window_days = active["window_days"] if window_days is ACTIVE else window_days
         params = params or _lgbm(active["lgbm"])
+    features = list(features or FEATURES)
     train_df = feats[feats.index < until].dropna(subset=CORE_FEATURES + ["target"])
     if window_days:
         train_df = train_df[train_df.index >= until - pd.Timedelta(days=window_days)]
@@ -52,9 +54,9 @@ def train(feats: pd.DataFrame, until: pd.Timestamp,
             if objective != "huber":
                 p.pop("alpha", None)
         m = LGBMRegressor(**p)
-        m.fit(train_df[FEATURES], train_df.target, sample_weight=w)
+        m.fit(train_df[features], train_df.target, sample_weight=w)
         members.append(m)
-    return Ensemble(members)
+    return Ensemble(members, features)
 
 
 class Ensemble:
@@ -64,8 +66,9 @@ class Ensemble:
     RMSE in the 10-year walk-forward test (docs/rmse_research.md).
     """
 
-    def __init__(self, members):
+    def __init__(self, members, features=None):
         self.members = members
+        self.features = features
 
     def predict(self, X):
         return np.mean([m.predict(X) for m in self.members], axis=0)
@@ -81,6 +84,7 @@ def predict_day(model, feats: pd.DataFrame, day) -> pd.DataFrame:
                          f"({len(rows)}/{expected} hours, missing: {missing})")
     out = pd.DataFrame(index=rows.index)
     out["baseline"] = rows.price_lag_24
-    out["forecast"] = rows.price_lag_24 + model.predict(rows[FEATURES])
+    cols = getattr(model, "features", None) or FEATURES
+    out["forecast"] = rows.price_lag_24 + model.predict(rows[cols])
     out["actual"] = rows.price
     return out

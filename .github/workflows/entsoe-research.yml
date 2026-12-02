@@ -7,24 +7,36 @@ on:
     inputs:
       data_run:
         description: "Early backtest run id whose data-* artifacts to use"
-        required: true
+        required: false
       entsoe_run:
         description: "Optional: reuse the entsoe artifact of this earlier run instead of fetching again"
         required: false
+  push:
+    branches: [claude/project-thread-x3ei1j]
+    paths: [tools/entsoe_research.py, .github/workflows/entsoe-research.yml]
 
 permissions:
   contents: read
   actions: read
 
 env:
-  DATA_RUN: ${{ inputs.data_run }}
+  DATA_RUN: ${{ inputs.data_run || '46706796276' }}
   ENTSOE_RUN: ${{ inputs.entsoe_run || github.run_id }}
 
 jobs:
   fetch:
+    # One job per zone / outage year, in parallel: ENTSO-E answers slowly (~40 min a zone).
     if: ${{ !inputs.entsoe_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [FR, NL, BE, AT, PL, CZ, CH, DK_1, DK_2, NO_2, SE_4, ntc,
+               outages-DE_LU-2019, outages-DE_LU-2020, outages-DE_LU-2021, outages-DE_LU-2022,
+               outages-DE_LU-2023, outages-DE_LU-2024, outages-DE_LU-2025, outages-DE_LU-2026,
+               outages-FR-2019, outages-FR-2020, outages-FR-2021, outages-FR-2022,
+               outages-FR-2023, outages-FR-2024, outages-FR-2025, outages-FR-2026]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -34,21 +46,32 @@ jobs:
         env:
           # Accept either spelling of the secret's name.
           ENTSOE_API_KEY: ${{ secrets.ENTSOE_API_KEY || secrets.ENTSONE_API_KEY }}
-        run: |
-          if [ -z "$ENTSOE_API_KEY" ]; then echo "ENTSO-E key secret not found"; exit 1; fi
-          echo "ENTSO-E key found (${#ENTSOE_API_KEY} characters)"
-          python tools/entsoe_research.py fetch
+        run: python tools/entsoe_research.py fetch ${{ matrix.part }}
       - uses: actions/upload-artifact@v4
-        if: always()
+        with:
+          name: entsoe-raw-${{ matrix.part }}
+          path: entsoe_raw/
+
+  prep:
+    needs: fetch
+    if: ${{ !cancelled() && !inputs.entsoe_run }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with: {pattern: "entsoe-raw-*", merge-multiple: true, path: entsoe_raw}
+      - run: python tools/entsoe_research.py prep
+      - uses: actions/upload-artifact@v4
         with:
           name: entsoe
-          path: |
-            entsoe_hourly.csv
-            entsoe_raw/
+          path: entsoe_hourly.csv
 
   year:
-    needs: fetch
-    if: ${{ !cancelled() && (needs.fetch.result == 'success' || needs.fetch.result == 'skipped') }}
+    needs: prep
+    if: ${{ !cancelled() && (needs.prep.result == 'success' || needs.prep.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 240
     strategy:
@@ -88,9 +111,17 @@ jobs:
       - run: pip install -r requirements.txt
       - uses: actions/download-artifact@v4
         with: {pattern: "v6-*", merge-multiple: true}
+      - uses: actions/download-artifact@v4
+        with:
+          name: entsoe
+          run-id: ${{ env.ENTSOE_RUN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
       - run: python tools/entsoe_research.py report
-      - run: cat entsoe_research.md >> "$GITHUB_STEP_SUMMARY"
+      - run: python tools/entsoe_research.py explore
+      - run: cat entsoe_research.md entsoe_explore.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: entsoe-report
-          path: entsoe_research.md
+          path: |
+            entsoe_research.md
+            entsoe_explore.md

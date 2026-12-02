@@ -1,0 +1,24 @@
+name: Research summary to Telegram
+
+# A new or changed file in docs/telegram/ on the work branch is sent to the Telegram chat.
+on:
+  push:
+    branches: [claude/project-thread-x3ei1j]
+    paths: ["docs/telegram/**"]
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 2}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - name: Send the files this push added or changed
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          files=$(git diff --name-only --diff-filter=AM HEAD~1 HEAD -- docs/telegram/)
+          [ -n "$files" ] && python tools/send_telegram.py $files || echo "nothing to send"

@@ -84,23 +84,33 @@ def _hourly(x) -> pd.DataFrame:
 
 # ---------------------------------------------------------------- fetch
 
-def fetch_series(client, end):
-    RAW.mkdir(exist_ok=True)
+def _save(cols: dict, name: str):
+    df = pd.DataFrame({k: v[~v.index.duplicated()] for k, v in cols.items()})
+    df.index.name = "time"
+    df.to_csv(RAW / f"series_{name}.csv", float_format="%.1f")
+
+
+def fetch_zone(client, end, z):
+    """Day-ahead load and wind+solar forecasts of one neighbouring zone."""
+    load, ws = [], []
+    for a, b in _years(end):
+        r = _safe(f"load fc {z} {a.year}", lambda: client.query_load_forecast(z, start=a, end=b))
+        if r is not None:
+            load.append(_hourly(r).iloc[:, 0])
+        r = _safe(f"wind/solar fc {z} {a.year}", lambda: client.query_wind_and_solar_forecast(z, start=a, end=b))
+        if r is not None:
+            ws.append(_hourly(r).sum(axis=1, min_count=1))
     cols = {}
-    for z in NEIGHBOURS:
-        load, ws = [], []
-        for a, b in _years(end):
-            r = _safe(f"load fc {z} {a.year}", lambda: client.query_load_forecast(z, start=a, end=b))
-            if r is not None:
-                load.append(_hourly(r).iloc[:, 0])
-            r = _safe(f"wind/solar fc {z} {a.year}", lambda: client.query_wind_and_solar_forecast(z, start=a, end=b))
-            if r is not None:
-                ws.append(_hourly(r).sum(axis=1, min_count=1))
-        if load:
-            cols[f"{z}_load_fc"] = pd.concat(load)
-        if ws:
-            cols[f"{z}_res_fc"] = pd.concat(ws)
-        print(f"{z}: load {sum(map(len, load))} h, wind+solar {sum(map(len, ws))} h", flush=True)
+    if load:
+        cols[f"{z}_load_fc"] = pd.concat(load)
+    if ws:
+        cols[f"{z}_res_fc"] = pd.concat(ws)
+    print(f"{z}: load {sum(map(len, load))} h, wind+solar {sum(map(len, ws))} h", flush=True)
+    _save(cols, z)
+
+
+def fetch_ntc(client, end):
+    cols = {}
     for z in NTC_BORDERS:
         for frm, to, tag in [("DE_LU", z, "exp"), (z, "DE_LU", "imp")]:
             parts = []
@@ -112,31 +122,25 @@ def fetch_series(client, end):
             if parts:
                 cols[f"ntc_{tag}_{z}"] = pd.concat(parts)
             print(f"NTC {frm}->{to}: {sum(map(len, parts))} h", flush=True)
-    df = pd.DataFrame({k: v[~v.index.duplicated()] for k, v in cols.items()})
-    df.index.name = "time"
-    df.to_csv(RAW / "series.csv", float_format="%.1f")
-    return df
+    _save(cols, "ntc")
 
 
-def fetch_outages(client, end):
-    RAW.mkdir(exist_ok=True)
+def fetch_outages(client, end, z, year):
     keep = ["docstatus", "mrid", "revision", "businesstype", "plant_type", "nominal_power",
             "start", "end", "avail_qty"]
-    for z in OUTAGE_ZONES:
-        parts = []
-        for a, b in _years(end):
-            # month by month: the API caps a query at 200 notices (entsoe-py pages through)
-            for m0 in pd.date_range(a, b, freq="MS", inclusive="left"):
-                m1 = min(m0 + pd.DateOffset(months=1), b)
-                r = _safe(f"outages {z} {m0:%Y-%m}",
-                          lambda: client.query_unavailability_of_generation_units(z, start=m0, end=m1))
-                if r is not None and len(r):
-                    r = r.reset_index()[["created_doc_time"] + [c for c in keep if c in r.columns]]
-                    parts.append(r)
-            print(f"outages {z} {a.year}: {sum(len(p) for p in parts)} rows so far", flush=True)
-        if parts:
-            d = pd.concat(parts).drop_duplicates()
-            d.to_csv(RAW / f"outages_{z}.csv", index=False)
+    a = max(START, pd.Timestamp(f"{year}-01-01", tz=config.TZ))
+    b = min(end, pd.Timestamp(f"{year + 1}-01-01", tz=config.TZ))
+    parts = []
+    # month by month: the API caps a query at 200 notices (entsoe-py pages through)
+    for m0 in pd.date_range(a, b, freq="MS", inclusive="left"):
+        m1 = min(m0 + pd.DateOffset(months=1), b)
+        r = _safe(f"outages {z} {m0:%Y-%m}",
+                  lambda: client.query_unavailability_of_generation_units(z, start=m0, end=m1))
+        if r is not None and len(r):
+            parts.append(r.reset_index()[["created_doc_time"] + [c for c in keep if c in r.columns]])
+        print(f"outages {z} {m0:%Y-%m}: {sum(len(p) for p in parts)} rows so far", flush=True)
+    if parts:
+        pd.concat(parts).drop_duplicates().to_csv(RAW / f"outages_{z}_{year}.csv", index=False)
 
 
 def outage_hourly(rows: pd.DataFrame, days: pd.DatetimeIndex, prefix: str) -> pd.DataFrame:
@@ -178,28 +182,39 @@ def outage_hourly(rows: pd.DataFrame, days: pd.DatetimeIndex, prefix: str) -> pd
     return f.add_prefix(f"{prefix}_out_")
 
 
-def cmd_fetch():
+def cmd_fetch(what: str):
+    """what: a zone (FR, NL, ...), 'ntc', or 'outages-<ZONE>-<YEAR>' (separate jobs: ENTSO-E is slow)."""
     client = _client()
+    RAW.mkdir(exist_ok=True)
     end = pd.Timestamp.now(tz=config.TZ).normalize() + pd.Timedelta(days=2)
     t0 = time.time()
-    fetch_series(client, end)
-    print(f"series done {time.time() - t0:.0f}s", flush=True)
-    fetch_outages(client, end)
-    print(f"outages done {time.time() - t0:.0f}s", flush=True)
-    cmd_prep()
+    if what == "ntc":
+        fetch_ntc(client, end)
+    elif what.startswith("outages-"):
+        _, z, year = what.split("-")
+        fetch_outages(client, end, z, int(year))
+    else:
+        fetch_zone(client, end, what)
+    print(f"{what} done in {time.time() - t0:.0f}s", flush=True)
 
 
 def cmd_prep():
-    series = pd.read_csv(RAW / "series.csv", index_col=0)
-    series.index = pd.to_datetime(series.index, utc=True)
+    frames = []
+    for f in sorted(RAW.glob("series_*.csv")):
+        d = pd.read_csv(f, index_col=0)
+        d.index = pd.to_datetime(d.index, utc=True)
+        frames.append(d)
+    series = pd.concat(frames, axis=1).sort_index()
     local = series.index.tz_convert(config.TZ)
     days = pd.date_range(local.min().date(), local.max().date(), freq="D")
     parts = [series]
     for z in OUTAGE_ZONES:
-        p = RAW / f"outages_{z}.csv"
-        if p.exists():
+        files = sorted(RAW.glob(f"outages_{z}_*.csv"))
+        if files:
             t0 = time.time()
-            o = outage_hourly(pd.read_csv(p), days, z.split("_")[0].lower())
+            rows = pd.concat([pd.read_csv(f) for f in files]).drop_duplicates()
+            print(f"outages {z}: {len(rows)} notice rows from {len(files)} years", flush=True)
+            o = outage_hourly(rows, days, z.split("_")[0].lower())
             print(f"outages {z}: {len(o)} hours, mean total {o.iloc[:, 0].mean():.0f} MW "
                   f"({time.time() - t0:.0f}s)", flush=True)
             parts.append(o)
@@ -317,6 +332,50 @@ def _md(rows):
     return "\n".join(lines)
 
 
+def cmd_explore():
+    """What do the ENTSO-E data look like around the hours v5 gets badly wrong?"""
+    e = _read("entsoe_hourly.csv")
+    p = pd.concat([_read(f) for f in sorted(Path(".").glob("v6_[0-9]*.csv"))]).sort_index()
+    p = p[p.variant == "v5"]
+    df = pd.DataFrame(index=e.index)
+    add_v6(df, e)
+    x = df.reindex(p.index)
+    err = p.actual - p.forecast  # > 0: price came out higher than forecast
+    sq = err ** 2
+    top = sq >= sq.quantile(0.95)
+    out = ["# What the ENTSO-E data show around v5's big errors\n",
+           f"v5 walk-forward errors, {p.index.min().date()} – {p.index.max().date()}, {len(p)} hours. "
+           "'top 5 %' = the 5 % of hours with the largest squared error "
+           f"({100 * sq[top].sum() / sq.sum():.0f}% of all squared error); "
+           f"in {100 * (err[top] > 0).mean():.0f}% of them the price came out higher than forecast.\n",
+           "## Coverage\n", "| column | from | missing in test hours |", "|---|---|---|"]
+    for c in e:
+        s = e[c].dropna()
+        out.append(f"| {c} | {s.index.min().date() if len(s) else '–'} | {100 * x[c].isna().mean() if c in x else 100:.0f}% |"
+                   if c in x else f"| {c} | {s.index.min().date() if len(s) else '–'} | – |")
+    out += ["\n## Top-5 % error hours vs the rest, and correlation with the signed error\n",
+            "| feature | mean, top 5 % | mean, rest | corr with error | corr, top 5 % only |", "|---|---|---|---|---|"]
+    for c in x:
+        if x[c].notna().mean() < 0.3:
+            continue
+        out.append(f"| {c} | {x.loc[top, c].mean():.0f} | {x.loc[~top, c].mean():.0f} | "
+                   f"{x[c].corr(err):+.2f} | {x.loc[top, c].corr(err[top]):+.2f} |")
+    day = p.index.tz_convert(config.TZ).date
+    daily = pd.DataFrame({"RMSE": sq.groupby(day).mean() ** 0.5, "bias": err.groupby(day).mean(),
+                          "max price": p.actual.groupby(day).max()})
+    for c in ["de_out_total", "de_out_forced", "fr_out_nuclear", "d_de_out_total", "d_nb_residual", "d_FR_resid_fc"]:
+        if c in x:
+            daily[c] = x[c].groupby(day).mean()
+    worst = daily.sort_values("RMSE", ascending=False).head(15)
+    out += ["\n## 15 worst days for v5 (daily means)\n",
+            "| day | " + " | ".join(worst.columns) + " |", "|---" * (len(worst.columns) + 1) + "|"]
+    out += [f"| {d} | " + " | ".join("–" if pd.isna(v) else f"{v:.0f}" for v in r) + " |"
+            for d, r in worst.iterrows()]
+    text = "\n".join(out)
+    Path("entsoe_explore.md").write_text(text)
+    print(text)
+
+
 def cmd_report():
     p = pd.concat([_read(f) for f in sorted(Path(".").glob("v6_[0-9]*.csv"))]).sort_index()
     n = p.groupby(level=0).variant.nunique()
@@ -340,4 +399,7 @@ def cmd_report():
 
 if __name__ == "__main__":
     cmd = sys.argv[1]
-    {"fetch": cmd_fetch, "prep": cmd_prep, "report": cmd_report}.get(cmd, lambda: cmd_year(int(sys.argv[2])))()
+    if cmd == "fetch":
+        cmd_fetch(sys.argv[2])
+    else:
+        {"prep": cmd_prep, "report": cmd_report, "explore": cmd_explore}.get(cmd, lambda: cmd_year(int(sys.argv[2])))()

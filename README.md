@@ -59,6 +59,10 @@ A GitHub Actions workflow (`.github/workflows/daily-forecast.yml`) runs this eve
 
 Besides SMARD, `python -m pricefc update` now stores day-ahead prices of 11 neighbouring zones and German cross-border flows (Energy-Charts, `data/market.csv`) and TTF gas / EU carbon closes (Yahoo, `data/fuel_daily.csv`). For day D the model only uses what is known before the 12:00 auction on D-1: neighbour prices of D-1, flows of D-2, gas/carbon settlement of D-2. Each retrain fits a Huber and a squared-error LightGBM and averages them. RMSE 1 Aug – 1 Dec 2026: **30.0 → 27.3 €/MWh (17.5 % → 15.9 % of the median price)**. Details and the 10-year test: [docs/rmse_research.md](docs/rmse_research.md).
 
+### v6: neighbours' load and wind/solar forecasts (Dec 2026)
+
+With the `ENTSOE_API_KEY` secret, `python -m pricefc update` also stores the day-ahead load and wind+solar forecasts of 11 neighbouring zones from ENTSO-E (`data/entsoe.csv`). A forecast uses them (column `model` = `v6`) only when all of them are published for the day; otherwise it runs as v5. Walk-forward 2022–2026: RMSE **25.99 → 24.82 €/MWh**; 1 Aug – 1 Dec 2026: **16.3 % → 14.4 % of the median price**. Plant outages and NTC were tested too and did not help. Details: [docs/v6_research.md](docs/v6_research.md). The early forecast is tested in [docs/backtest_early.md](docs/backtest_early.md).
+
 ### Two forecasts per day
 
 | Forecast | Wind/solar input | Made | Folder |
