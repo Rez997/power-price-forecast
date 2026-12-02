@@ -1,0 +1,49 @@
+name: Build long-history archive
+
+# One-off: write data/archive/*.csv.gz (2019 – Nov 2025) from earlier research runs'
+# artifacts, check the forecast runs with it, and commit the archive to the branch.
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/project-thread-ehc8do]
+    paths: [tools/build_archive.py, .github/workflows/build-archive.yml]
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt pytest
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "data-*"
+          merge-multiple: true
+          path: src
+          run-id: "46706796276"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: entsoe
+          path: src
+          run-id: "46742857606"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: python tools/build_archive.py src
+      - run: python -m pytest -q tests
+      - name: Forecast with the long history (timing check, not committed)
+        run: |
+          time python -m pricefc forecast --day "$(date -u +%Y-%m-%d)" --allow-missing --replace || true
+          time python -m pricefc early --day "$(date -u -d tomorrow +%Y-%m-%d)" --force --offline || true
+          git checkout -- forecasts data/weather.csv 2>/dev/null; git clean -fdq forecasts
+      - name: Commit archive
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/archive
+          git commit -m "Add frozen long-history archive (2019 – Nov 2025)" || exit 0
+          git push

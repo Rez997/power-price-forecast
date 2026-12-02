@@ -42,7 +42,7 @@ def add_risk_features(feats: pd.DataFrame) -> pd.DataFrame:
     return f
 
 
-def train(feats: pd.DataFrame, until: pd.Timestamp, half_life_days=config.HALF_LIFE_DAYS,
+def train(feats: pd.DataFrame, until: pd.Timestamp, half_life_days=config.RISK_HALF_LIFE_DAYS,
           window_days=None):
     f = add_risk_features(feats)
     d = f[f.index < until].dropna(subset=RISK_FEATURES + ["price"])

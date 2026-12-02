@@ -72,7 +72,9 @@ def _run_forecast(history, day, out_dir, extra=None, allow_missing=False, replac
     replace=True, so a later run cannot swap in a forecast made with more information.
     """
     from . import entsoe
-    feats = build(history, market.load(), entsoe.load())
+    hourly, daily = market.load()
+    mk = (data.with_archive(hourly, "market"), data.with_archive(daily, "fuel", daily=True))
+    feats = build(history, mk, data.with_archive(entsoe.load(), "entsoe"))
     start, end = model.day_bounds(day)
     # v6 (neighbours' forecasts) only when every one of them is known for the day, else v5.
     rows = feats[(feats.index >= start) & (feats.index < end)]
@@ -124,7 +126,8 @@ def _run_forecast(history, day, out_dir, extra=None, allow_missing=False, replac
 
 def cmd_forecast(args) -> int:
     day = args.day or _tomorrow()
-    return _run_forecast(data.load_history(), day, config.FORECAST_DIR,
+    history = data.with_archive(data.load_history(), "history")  # + long history (2019 on)
+    return _run_forecast(history, day, config.FORECAST_DIR,
                          allow_missing=args.allow_missing, replace=getattr(args, "replace", False))
 
 
@@ -144,6 +147,9 @@ def cmd_early(args) -> int:
         return 0
     history = data.load_history()
     w = weather.update(history.index.min()) if not args.offline else weather.load()
+    # Long history for the weather -> wind/solar mapping and the price model.
+    history = data.with_archive(history, "history")
+    w = data.with_archive(w, "weather")
     inputs, load_fallback = weather.early_inputs(history, w, day)
     if load_fallback:
         print("SMARD load forecast for the day is not published yet; using last week's load")
@@ -334,7 +340,7 @@ def cmd_backtest(args) -> None:
 
 def cmd_tune(args) -> int:
     from . import tuning
-    tuning.tune(data.load_history(), days=args.days, n=args.candidates,
+    tuning.tune(data.with_archive(data.load_history(), "history"), days=args.days, n=args.candidates,
                 retrain_every=args.retrain_every, min_gain=args.min_gain,
                 budget_minutes=args.budget_minutes)
     return 0

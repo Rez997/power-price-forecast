@@ -50,6 +50,29 @@ def load_history() -> pd.DataFrame:
     return load_seed()
 
 
+ARCHIVE_DIR = config.DATA_DIR / "archive"
+
+
+def with_archive(live: pd.DataFrame, name: str, daily: bool = False) -> pd.DataFrame:
+    """Live data plus the frozen long history in data/archive/<name>.csv.gz (2019 on).
+
+    The live files (history.csv, market.csv, ...) start around Nov 2024 and are rewritten
+    every run; the archive is written once (tools/build_archive.py) and never changes, so
+    the repository does not grow by megabytes a day. Live values win where both exist.
+    Training on all of it with a slower recency decay lowered the 5-year walk-forward
+    RMSE (docs/window_research.md).
+    """
+    path = ARCHIVE_DIR / f"{name}.csv.gz"
+    if not path.exists():
+        return live
+    old = pd.read_csv(path, index_col=0, parse_dates=daily)
+    if not daily:
+        old.index = pd.to_datetime(old.index, utc=True)
+    if live is None or live.empty:
+        return old.sort_index()
+    return live.combine_first(old).sort_index()
+
+
 def save_history(df: pd.DataFrame) -> None:
     df = df[config.COLUMNS].sort_index()
     df.index = df.index.tz_convert("UTC")

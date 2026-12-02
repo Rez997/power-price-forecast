@@ -28,16 +28,20 @@ SMARD_SERIES = {
 COLUMNS = list(SMARD_SERIES)
 
 # Model settings
-HALF_LIFE_DAYS = 90        # recency weighting: an hour 90 days old counts half as much
+# Recency weighting: an hour 365 days old counts half as much. With the long history in
+# data/archive (2019 on) this beat 90 days over a 5-year walk-forward (docs/window_research.md).
+HALF_LIFE_DAYS = 365
+RISK_HALF_LIFE_DAYS = 90   # negative-price classifier: kept as tested
 TRAIN_WINDOW_DAYS = None   # None = use all history (weighted); or an int for a rolling window
 LGBM_PARAMS = dict(
     # Huber loss: squared error for normal hours, linear for extreme spikes, so a few
     # outliers do not drag the fit (lower RMSE and MAE in walk-forward tests).
     objective="huber",
     alpha=50,
-    n_estimators=300,
-    learning_rate=0.05,
-    num_leaves=15,
+    # More, slower-learning, larger trees: what 7 years of data can support.
+    n_estimators=800,
+    learning_rate=0.03,
+    num_leaves=31,
     min_child_samples=50,
     verbose=-1,
 )

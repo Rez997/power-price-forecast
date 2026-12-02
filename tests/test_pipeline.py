@@ -260,3 +260,14 @@ def test_band_is_ordered_and_calibrated_on_history():
     rows = feats[(feats.index >= start)].head(24)
     lo, hi = band.predict(rows)
     assert len(lo) == 24 and (lo <= hi).all() and np.isfinite(band.adjust)
+
+
+def test_archive_fills_older_hours_and_live_data_wins(tmp_path, monkeypatch):
+    from pricefc import data
+    monkeypatch.setattr(data, "ARCHIVE_DIR", tmp_path)
+    idx = pd.date_range("2024-01-01", periods=4, freq="h", tz="UTC")
+    pd.DataFrame({"price": [1.0, 2.0, 3.0, 4.0]}, index=idx.rename("time")).to_csv(tmp_path / "history.csv.gz")
+    live = pd.DataFrame({"price": [30.0, 40.0, 50.0]}, index=idx[2:].append(idx[-1:] + pd.Timedelta(hours=1)))
+    out = data.with_archive(live, "history")
+    assert out.price.tolist() == [1.0, 2.0, 30.0, 40.0, 50.0]
+    assert data.with_archive(live, "missing").equals(live)
