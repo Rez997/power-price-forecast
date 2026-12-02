@@ -15,7 +15,7 @@ import sys
 
 import pandas as pd
 
-from . import backtest, config, data, market, model, negative
+from . import backtest, config, data, market, model, negative, zero_price
 from .features import FEATURES_V6, NB_FC_FEATURES, build
 
 
@@ -91,12 +91,15 @@ def _run_forecast(history, day, out_dir, extra=None, allow_missing=False, replac
     band = model.train_band(feats, start, features=FEATURES_V6 if v6 else None)
     risk["price_p10"], risk["price_p90"] = band.predict(feats.loc[pred.index])
     print(f"P10/P90 band: conformal correction {band.adjust:+.1f} EUR/MWh")
+    states = zero_price.predict(zero_price.train(feats, start), feats, pred.index, risk.p_negative)
     sd = negative.supply_demand(feats, pred.index)
     out = pd.DataFrame({
         "time": pred.index.tz_convert(config.TZ).strftime("%Y-%m-%d %H:%M%z"),
         "forecast": pred.forecast.round(2).to_numpy(),
         "baseline": pred.baseline.round(2).to_numpy(),
         "p_negative": risk.p_negative.round(3).to_numpy(),
+        "p_zero": states.p_zero.round(3).to_numpy(),
+        "p_positive": states.p_positive.round(3).to_numpy(),
         "price_p10": risk.price_p10.round(2).to_numpy(),
         "price_p90": risk.price_p90.round(2).to_numpy(),
         **{c: sd[c].round(0).to_numpy() for c in sd},
@@ -170,7 +173,15 @@ def _negative_scores(f: pd.DataFrame, actual: pd.Series) -> dict:
         "flagged_hours": int(flag.sum()),
         "caught_hours": int((neg & flag).sum()),
         "inside_p10_p90": round(float(((actual >= f.price_p10) & (actual <= f.price_p90)).mean()), 2),
+        **_zero_scores(f, actual),
     }
+
+
+def _zero_scores(f: pd.DataFrame, actual: pd.Series) -> dict:
+    if "p_zero" not in f:
+        return {}
+    zero, flag = actual == 0, f.p_negative + f.p_zero >= 0.5
+    return {"zero_hours": int(zero.sum()), "zero_in_le0_flag": int((zero & flag).sum())}
 
 
 def _evaluate_dir(history, folder, scores_file) -> None:

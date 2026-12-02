@@ -271,3 +271,29 @@ def test_archive_fills_older_hours_and_live_data_wins(tmp_path, monkeypatch):
     out = data.with_archive(live, "history")
     assert out.price.tolist() == [1.0, 2.0, 30.0, 40.0, 50.0]
     assert data.with_archive(live, "missing").equals(live)
+
+
+def test_three_states_sum_to_one_and_keep_p_negative():
+    from pricefc import negative, zero_price
+    hist = synthetic_history()
+    hist["price"] -= hist.price.quantile(0.1)
+    # Clamp a band of low prices to exactly 0, like curtailing renewables do.
+    hist.loc[hist.price.between(-1, 2), "price"] = 0.0
+    feats = build(hist)
+    assert (feats.price == 0).sum() > 20
+    start, end = model.day_bounds("2026-10-30")
+    idx = feats.index[(feats.index >= start) & (feats.index < end)]
+    risk = negative.predict(negative.train(feats, start), feats, idx)
+    st = zero_price.predict(zero_price.train(feats, start), feats, idx, risk.p_negative)
+    assert np.allclose(risk.p_negative + st.p_zero + st.p_positive, 1)
+    assert st.p_zero.between(0, 1).all() and (st.p_positive >= -1e-9).all()
+
+
+def test_zero_model_without_any_zero_history():
+    from pricefc import zero_price
+    feats = build(synthetic_history())
+    start, end = model.day_bounds("2026-10-30")
+    idx = feats.index[(feats.index >= start) & (feats.index < end)]
+    assert zero_price.train(feats, start) is None
+    st = zero_price.predict(None, feats, idx, np.full(len(idx), 0.2))
+    assert (st.p_zero == 0).all() and np.allclose(st.p_positive, 0.8)
