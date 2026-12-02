@@ -17,6 +17,10 @@ SENT_FILE = config.FORECAST_DIR / "telegram_sent.txt"
 RESULTS_SENT_FILE = config.FORECAST_DIR / "telegram_results_sent.txt"
 API = "https://api.telegram.org/bot{token}/{method}"
 FA_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+# Exact-zero hours cannot be pinned down hour by hour (docs/zero_price.md: precision stays
+# below ~15 % at any threshold), so there is no zero "alert"; the highest p_zero of the day
+# is shown when it reaches ZERO_SHOW, and zero/negative hours are flagged together.
+ZERO_SHOW = 0.05
 
 
 def credentials():
@@ -49,6 +53,34 @@ def _hour(t: str) -> str:
     return t[11:16].translate(FA_DIGITS)
 
 
+def _states_fa(f: pd.DataFrame) -> list:
+    pct = lambda x: _fa(100 * x, 0) + "٪"
+    lines = ["", f"⚖️ سه حالت قیمت (میانگین روز): منفی {pct(f.p_negative.mean())} | "
+             f"دقیقاً صفر {pct(f.p_zero.mean())} | مثبت {pct(f.p_positive.mean())}"]
+    i = f.p_zero.idxmax()
+    if f.p_zero[i] >= ZERO_SHOW:
+        lines.append(f"بیشترین احتمال قیمت دقیقاً صفر: ساعت {_hour(f.time[i])} ({pct(f.p_zero[i])})")
+    le0 = f[f.p_negative + f.p_zero >= 0.5]
+    if len(le0):
+        lines.append(f"قیمت صفر یا منفی محتمل (≥ ۵۰٪) در {str(len(le0)).translate(FA_DIGITS)} ساعت: "
+                     f"{_hour(le0.time.iloc[0])} تا {_hour(le0.time.iloc[-1])}")
+    return lines
+
+
+def _states_en(f: pd.DataFrame) -> list:
+    pct = lambda x: f"{100 * x:.0f}%"
+    lines = ["", f"⚖️ Price states (day average): negative {pct(f.p_negative.mean())} | "
+             f"exactly zero {pct(f.p_zero.mean())} | positive {pct(f.p_positive.mean())}"]
+    i = f.p_zero.idxmax()
+    if f.p_zero[i] >= ZERO_SHOW:
+        lines.append(f"Highest chance of exactly 0: {f.time[i][11:16]} ({pct(f.p_zero[i])})")
+    le0 = f[f.p_negative + f.p_zero >= 0.5]
+    if len(le0):
+        lines.append(f"Zero or negative price likely (≥ 50%) in {len(le0)} hours: "
+                     f"{le0.time.iloc[0][11:16]} to {le0.time.iloc[-1][11:16]}")
+    return lines
+
+
 def summary_fa(f: pd.DataFrame, day: str, early: bool) -> str:
     kind = "زودهنگام (قبل از حراج)" if early else "مرجع (بعد از حراج)"
     lines = [f"⚡ پیش‌بینی قیمت برق آلمان برای {day.translate(FA_DIGITS)}", f"نسخه: {kind}", "",
@@ -63,6 +95,8 @@ def summary_fa(f: pd.DataFrame, day: str, early: bool) -> str:
                       f"بدترین حالت محتمل (p10): {_fa(risky.price_p10.min())} €/MWh"]
         else:
             lines += ["", "✅ خطر قیمت منفی: هیچ ساعتی بالای ۵۰٪ نیست"]
+    if "p_zero" in f:
+        lines += _states_fa(f)
     if "residual_load_mw" in f:
         i = f.residual_load_mw.idxmax()
         j = f.residual_load_mw.idxmin()
@@ -88,6 +122,8 @@ def summary_en(f: pd.DataFrame, day: str, early: bool) -> str:
                       f"Plausible worst case (p10): {risky.price_p10.min():,.1f} €/MWh"]
         else:
             lines += ["", "✅ Negative-price risk: no hour above 50%"]
+    if "p_zero" in f:
+        lines += _states_en(f)
     if "residual_load_mw" in f:
         i, j = f.residual_load_mw.idxmax(), f.residual_load_mw.idxmin()
         lines += ["", f"Peak residual load: {f.residual_load_mw[i] / 1000:,.1f} GW (at {h(f.time[i])})",
@@ -121,6 +157,11 @@ def chart(f: pd.DataFrame, day: str) -> bytes:
         for k, i in enumerate(i for i, p in enumerate(f.p_negative) if p >= 0.5):
             ax.axvspan(i - 0.5, i + 0.5, color="#5B47A8", alpha=0.10, lw=0,
                        label="negative-price risk ≥ 50%" if k == 0 else None)
+    if "p_zero" in f:
+        zi = [i for i, p in enumerate(f.p_zero) if p >= ZERO_SHOW]
+        if zi:
+            ax.scatter(zi, [0] * len(zi), marker="D", s=30, color="#C27A22", zorder=5,
+                       label=f"chance of exactly 0 ≥ {100 * ZERO_SHOW:.0f}%")
     ax.set_xticks(list(x)[::2], hours[::2], rotation=0, fontsize=8)
     ax.set_ylabel("€/MWh")
     ax.set_title(f"German day-ahead price forecast · {day}", loc="left", fontsize=12, fontweight="bold")
@@ -163,6 +204,10 @@ def accuracy(f: pd.DataFrame, actual) -> dict:
         neg, flag = a < 0, f.p_negative >= 0.5
         out["negative_hours"], out["negative_caught"] = int(neg.sum()), int((neg & flag).sum())
         out["false_alarms"] = int((flag & ~neg).sum())
+    if "p_zero" in f:
+        zero, le0, flag = a == 0, a <= 0, f.p_negative + f.p_zero >= 0.5
+        out["zero_hours"], out["zero_in_flagged"] = int(zero.sum()), int((zero & flag).sum())
+        out["le0_hours"], out["le0_caught"] = int(le0.sum()), int((le0 & flag).sum())
     return out
 
 
@@ -204,6 +249,9 @@ def result_summary_fa(f: pd.DataFrame, actual, day: str, early: bool) -> str:
     if s.get("negative_hours") or s.get("false_alarms"):
         lines.append(f"ساعت‌های منفی: {n(s['negative_hours'])}، پیش‌بینی‌شده: {n(s['negative_caught'])}، "
                      f"هشدار اشتباه: {n(s['false_alarms'])}")
+    if s.get("zero_hours"):
+        lines.append(f"ساعت‌های با قیمت دقیقاً صفر: {n(s['zero_hours'])}، از این‌ها با هشدار «صفر یا منفی»: "
+                     f"{n(s['zero_in_flagged'])}")
     lines += ["", f"در برابر «قیمت دیروز» ({_fa(s['mae_baseline'])} €/MWh): "
               + (f"{_fa(better, 0)}٪ دقیق‌تر" if better >= 0 else f"{_fa(-better, 0)}٪ ضعیف‌تر")]
     return "\n".join(lines)
@@ -241,6 +289,9 @@ def result_summary_en(f: pd.DataFrame, actual, day: str, early: bool) -> str:
     if s.get("negative_hours") or s.get("false_alarms"):
         lines.append(f"Negative hours: {s['negative_hours']}, predicted: {s['negative_caught']}, "
                      f"false alarms: {s['false_alarms']}")
+    if s.get("zero_hours"):
+        lines.append(f"Exactly-zero hours: {s['zero_hours']}, of which flagged zero-or-negative: "
+                     f"{s['zero_in_flagged']}")
     lines += ["", f"vs yesterday's price ({s['mae_baseline']:.1f} €/MWh): "
               + (f"{better:.0f}% more accurate" if better >= 0 else f"{-better:.0f}% less accurate")]
     return "\n".join(lines)
