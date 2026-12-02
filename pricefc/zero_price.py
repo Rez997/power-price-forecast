@@ -28,7 +28,7 @@ PARAMS = dict(n_estimators=150, learning_rate=0.05, num_leaves=7,
               min_child_samples=100, verbose=-1)
 
 
-def train(feats: pd.DataFrame, until: pd.Timestamp, half_life_days=config.HALF_LIFE_DAYS):
+def train(feats: pd.DataFrame, until: pd.Timestamp, half_life_days=config.RISK_HALF_LIFE_DAYS):
     """P(price == 0 | price >= 0); None if no zero hour is in the training data."""
     f = add_risk_features(feats)
     d = f[(f.index < until)].dropna(subset=RISK_FEATURES + ["price"])

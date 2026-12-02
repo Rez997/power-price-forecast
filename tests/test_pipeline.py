@@ -253,6 +253,26 @@ def test_v6_used_only_when_neighbour_forecasts_for_the_day_exist(tmp_path, monke
     assert (pd.read_csv(tmp_path / "b" / "2026-11-01.csv").model == "v5").all()
 
 
+def test_band_is_ordered_and_calibrated_on_history():
+    feats = build(synthetic_history())
+    start, _ = model.day_bounds("2026-10-30")
+    band = model.train_band(feats, start, half_life_days=None, window_days=None)
+    rows = feats[(feats.index >= start)].head(24)
+    lo, hi = band.predict(rows)
+    assert len(lo) == 24 and (lo <= hi).all() and np.isfinite(band.adjust)
+
+
+def test_archive_fills_older_hours_and_live_data_wins(tmp_path, monkeypatch):
+    from pricefc import data
+    monkeypatch.setattr(data, "ARCHIVE_DIR", tmp_path)
+    idx = pd.date_range("2024-01-01", periods=4, freq="h", tz="UTC")
+    pd.DataFrame({"price": [1.0, 2.0, 3.0, 4.0]}, index=idx.rename("time")).to_csv(tmp_path / "history.csv.gz")
+    live = pd.DataFrame({"price": [30.0, 40.0, 50.0]}, index=idx[2:].append(idx[-1:] + pd.Timedelta(hours=1)))
+    out = data.with_archive(live, "history")
+    assert out.price.tolist() == [1.0, 2.0, 30.0, 40.0, 50.0]
+    assert data.with_archive(live, "missing").equals(live)
+
+
 def test_three_states_sum_to_one_and_keep_p_negative():
     from pricefc import negative, zero_price
     hist = synthetic_history()
