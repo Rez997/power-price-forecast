@@ -85,6 +85,10 @@ def _run_forecast(history, day, out_dir, extra=None, allow_missing=False, replac
         print(f"no forecast: {e}")
         return 0 if allow_missing else 1
     risk = negative.predict(negative.train(feats, start), feats, pred.index)
+    # P10/P90: quantile regression on the same inputs, conformally calibrated (model.Band).
+    band = model.train_band(feats, start, features=FEATURES_V6 if v6 else None)
+    risk["price_p10"], risk["price_p90"] = band.predict(feats.loc[pred.index])
+    print(f"P10/P90 band: conformal correction {band.adjust:+.1f} EUR/MWh")
     sd = negative.supply_demand(feats, pred.index)
     out = pd.DataFrame({
         "time": pred.index.tz_convert(config.TZ).strftime("%Y-%m-%d %H:%M%z"),

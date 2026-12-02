@@ -251,3 +251,12 @@ def test_v6_used_only_when_neighbour_forecasts_for_the_day_exist(tmp_path, monke
     monkeypatch.setattr(entsoe, "load", lambda: nb[nb.index < pd.Timestamp("2026-10-31T12:00Z")])
     cli._run_forecast(hist, "2026-11-01", tmp_path / "b")
     assert (pd.read_csv(tmp_path / "b" / "2026-11-01.csv").model == "v5").all()
+
+
+def test_band_is_ordered_and_calibrated_on_history():
+    feats = build(synthetic_history())
+    start, _ = model.day_bounds("2026-10-30")
+    band = model.train_band(feats, start, half_life_days=None, window_days=None)
+    rows = feats[(feats.index >= start)].head(24)
+    lo, hi = band.predict(rows)
+    assert len(lo) == 24 and (lo <= hi).all() and np.isfinite(band.adjust)

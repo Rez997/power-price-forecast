@@ -88,3 +88,67 @@ def predict_day(model, feats: pd.DataFrame, day) -> pd.DataFrame:
     out["forecast"] = rows.price_lag_24 + model.predict(rows[cols])
     out["actual"] = rows.price
     return out
+
+
+# ---------------------------------------------------------------- P10/P90 band
+
+BAND_QUANTILES = (0.1, 0.9)
+CALIBRATION_DAYS = 60  # conformal calibration: how far the band missed on the last 60 days
+
+
+class Band:
+    """P10/P90 of the price from quantile regression on the point model's inputs, widened
+    (or narrowed) by split-conformal calibration so that ~80 % of hours land inside.
+
+    The quantile models are first fitted without the last CALIBRATION_DAYS and scored on
+    them; the 80 % quantile of the misses max(p10 - price, price - p90) is the correction.
+    Then they are refitted on everything. Walk-forward 2022–2026 (docs/quantile_research.md):
+    coverage 80 % instead of 73 % with the old band, same width, lower pinball loss.
+    """
+
+    def __init__(self, low, high, adjust):
+        self.low, self.high, self.adjust = low, high, adjust
+
+    def predict(self, rows: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+        lo = rows.price_lag_24.to_numpy() + self.low.predict(rows[self.low.feature_name_])
+        hi = rows.price_lag_24.to_numpy() + self.high.predict(rows[self.high.feature_name_])
+        lo, hi = np.minimum(lo, hi), np.maximum(lo, hi)
+        return lo - self.adjust, hi + self.adjust
+
+
+def _fit_quantiles(train_df, until, half_life_days, params, features):
+    w = recency_weights(train_df.index, until, half_life_days)
+    out = []
+    for a in BAND_QUANTILES:
+        p = dict(params, objective="quantile", alpha=a)
+        m = LGBMRegressor(**p)
+        m.fit(train_df[features], train_df.target, sample_weight=w)
+        out.append(m)
+    return out
+
+
+def train_band(feats: pd.DataFrame, until: pd.Timestamp, features=None,
+               half_life_days=ACTIVE, window_days=ACTIVE, params=None) -> Band:
+    if half_life_days is ACTIVE or window_days is ACTIVE or params is None:
+        from .tuning import active_settings, _lgbm
+        active = active_settings()
+        half_life_days = active["half_life_days"] if half_life_days is ACTIVE else half_life_days
+        window_days = active["window_days"] if window_days is ACTIVE else window_days
+        params = params or _lgbm(active["lgbm"])
+    params = {k: v for k, v in params.items() if k != "alpha"}
+    features = list(features or FEATURES)
+    d = feats[feats.index < until].dropna(subset=CORE_FEATURES + ["target"])
+    if window_days:
+        d = d[d.index >= until - pd.Timedelta(days=window_days)]
+    cut = until - pd.Timedelta(days=CALIBRATION_DAYS)
+    adjust = 0.0
+    if (d.index < cut).sum() > 24 * 180:
+        low, high = _fit_quantiles(d[d.index < cut], cut, half_life_days, params, features)
+        cal = d[d.index >= cut]
+        lo = low.predict(cal[features])
+        hi = high.predict(cal[features])
+        lo, hi = np.minimum(lo, hi), np.maximum(lo, hi)
+        miss = np.maximum(lo - cal.target.to_numpy(), cal.target.to_numpy() - hi)
+        adjust = float(np.quantile(miss, 0.8))
+    low, high = _fit_quantiles(d, until, half_life_days, params, features)
+    return Band(low, high, adjust)
