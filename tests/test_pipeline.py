@@ -251,3 +251,29 @@ def test_v6_used_only_when_neighbour_forecasts_for_the_day_exist(tmp_path, monke
     monkeypatch.setattr(entsoe, "load", lambda: nb[nb.index < pd.Timestamp("2026-10-31T12:00Z")])
     cli._run_forecast(hist, "2026-11-01", tmp_path / "b")
     assert (pd.read_csv(tmp_path / "b" / "2026-11-01.csv").model == "v5").all()
+
+
+def test_three_states_sum_to_one_and_keep_p_negative():
+    from pricefc import negative, zero_price
+    hist = synthetic_history()
+    hist["price"] -= hist.price.quantile(0.1)
+    # Clamp a band of low prices to exactly 0, like curtailing renewables do.
+    hist.loc[hist.price.between(-1, 2), "price"] = 0.0
+    feats = build(hist)
+    assert (feats.price == 0).sum() > 20
+    start, end = model.day_bounds("2026-10-30")
+    idx = feats.index[(feats.index >= start) & (feats.index < end)]
+    risk = negative.predict(negative.train(feats, start), feats, idx)
+    st = zero_price.predict(zero_price.train(feats, start), feats, idx, risk.p_negative)
+    assert np.allclose(risk.p_negative + st.p_zero + st.p_positive, 1)
+    assert st.p_zero.between(0, 1).all() and (st.p_positive >= -1e-9).all()
+
+
+def test_zero_model_without_any_zero_history():
+    from pricefc import zero_price
+    feats = build(synthetic_history())
+    start, end = model.day_bounds("2026-10-30")
+    idx = feats.index[(feats.index >= start) & (feats.index < end)]
+    assert zero_price.train(feats, start) is None
+    st = zero_price.predict(None, feats, idx, np.full(len(idx), 0.2))
+    assert (st.p_zero == 0).all() and np.allclose(st.p_positive, 0.8)

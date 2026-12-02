@@ -142,3 +142,22 @@ def test_accuracy_reports_rmse():
     s = notify.accuracy(f, [10.0, 20.0, 30.0, 0.0])
     assert abs(s["rmse"] - 20.0) < 1e-9          # sqrt(40**2 / 4)
     assert abs(s["rmse_pct_median"] - 100 * 20 / 15) < 1e-9
+
+
+def test_summary_and_report_show_three_price_states():
+    f = sample()
+    f["p_zero"] = [0.3 if h == 8 else 0.01 for h in range(24)]
+    f["p_negative"] = [0.4 if h == 8 else p for h, p in enumerate(f.p_negative)]
+    f["p_positive"] = 1 - f.p_negative - f.p_zero
+    text = notify.summary(f, "2026-06-07", early=False)
+    assert "دقیقاً صفر" in text and "ساعت ۰۸:۰۰ (۳۰٪)" in text
+    assert "قیمت صفر یا منفی محتمل (≥ ۵۰٪) در ۸ ساعت: ۰۸:۰۰ تا ۱۵:۰۰" in text
+    assert "Highest chance of exactly 0: 08:00 (30%)" in text
+    assert "Zero or negative price likely (≥ 50%) in 8 hours: 08:00 to 15:00" in text
+    assert notify.chart(f, "2026-06-07")[:8] == b"\x89PNG\r\n\x1a\n"
+    actual = list(f.forecast)
+    actual[8] = 0.0
+    s = notify.accuracy(f, actual)
+    assert s["zero_hours"] == 1 and s["zero_in_flagged"] == 1
+    assert "Exactly-zero hours: 1, of which flagged zero-or-negative: 1" in \
+        notify.result_summary(f, actual, "2026-06-07", early=False)

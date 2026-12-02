@@ -126,6 +126,7 @@ Every forecast file also contains, for each hour of the next day:
 | `wind_on_mw`, `wind_off_mw`, `solar_mw`, `renewables_mw` | forecast renewable supply |
 | `residual_load_mw` | demand − wind − solar = what conventional plants must cover (negative = renewable surplus) |
 | `p_negative` | probability that the hour clears below 0 €/MWh |
+| `p_zero`, `p_positive` | probability of exactly 0.00 €/MWh and of a positive price; the three add up to 1 (see [docs/zero_price.md](docs/zero_price.md)) |
 | `price_p10`, `price_p90` | 10 % / 90 % price quantiles. For risky hours `price_p10` shows how deep the price could go |
 
 In `forecasts/early/` supply comes from Open-Meteo weather (pre-auction); in `forecasts/` from the TSO forecasts.
