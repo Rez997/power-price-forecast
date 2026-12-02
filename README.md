@@ -63,6 +63,10 @@ Besides SMARD, `python -m pricefc update` now stores day-ahead prices of 11 neig
 
 With the `ENTSOE_API_KEY` secret, `python -m pricefc update` also stores the day-ahead load and wind+solar forecasts of 11 neighbouring zones from ENTSO-E (`data/entsoe.csv`). A forecast uses them (column `model` = `v6`) only when all of them are published for the day; otherwise it runs as v5. Walk-forward 2022–2026: RMSE **25.99 → 24.82 €/MWh**; 1 Aug – 1 Dec 2026: **16.3 % → 14.4 % of the median price**. Plant outages and NTC were tested too and did not help. Details: [docs/v6_research.md](docs/v6_research.md). The early forecast is tested in [docs/backtest_early.md](docs/backtest_early.md).
 
+### Long history and the P10/P90 band (Dec 2026)
+
+The model now trains on everything since 2019 (frozen archive in `data/archive/`, plus the live files) with a recency half-life of 365 days and larger trees: 5-year walk-forward RMSE 24.0 % → 23.4 % of the median price ([docs/window_research.md](docs/window_research.md)). The P10/P90 band comes from quantile regression on the same inputs, conformally calibrated on the last 60 days: 80 % of hours inside instead of 73 % ([docs/quantile_research.md](docs/quantile_research.md)).
+
 ### Two forecasts per day
 
 | Forecast | Wind/solar input | Made | Folder |
