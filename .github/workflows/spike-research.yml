@@ -1,0 +1,87 @@
+name: Spike research
+
+# Separate model for tight hours / stacking on the main model's errors (tools/spike_research.py). Reuses data
+# fetched by earlier runs: the Early backtest's data-* and the ENTSO-E research's entsoe.
+on:
+  workflow_dispatch:
+    inputs:
+      data_run:
+        description: "Early backtest run id whose data-* artifacts to use"
+        required: false
+      entsoe_run:
+        description: "ENTSO-E research run id whose entsoe artifact to use"
+        required: false
+  push:
+    branches: [claude/project-thread-ehc8do]
+    paths: [tools/spike_research.py, .github/workflows/spike-research.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  DATA_RUN: ${{ inputs.data_run || '46706796276' }}
+  ENTSOE_RUN: ${{ inputs.entsoe_run || '46742857606' }}
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {setting: reference, year: 2022}
+          - {setting: reference, year: 2023}
+          - {setting: reference, year: 2024}
+          - {setting: reference, year: 2025}
+          - {setting: reference, year: 2026}
+          # previous-run weather (the 10:30 forecast's input) exists only from Mar 2024
+          - {setting: early, year: 2024}
+          - {setting: early, year: 2025}
+          - {setting: early, year: 2026}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "data-*"
+          merge-multiple: true
+          run-id: ${{ env.DATA_RUN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: entsoe
+          run-id: ${{ env.ENTSOE_RUN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "win-${{ matrix.setting }}-*"
+          merge-multiple: true
+          run-id: "46886015320"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: python -W ignore tools/spike_research.py run ${{ matrix.setting }} ${{ matrix.year }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spike-${{ matrix.setting }}-${{ matrix.year }}
+          path: spike_${{ matrix.setting }}_${{ matrix.year }}.csv
+
+  report:
+    needs: run
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with: {pattern: "spike-*", merge-multiple: true}
+      - run: python -W ignore tools/spike_research.py report
+      - run: cat spike_research.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spike-report
+          path: spike_research.md
