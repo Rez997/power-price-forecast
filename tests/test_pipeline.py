@@ -297,3 +297,15 @@ def test_zero_model_without_any_zero_history():
     assert zero_price.train(feats, start) is None
     st = zero_price.predict(None, feats, idx, np.full(len(idx), 0.2))
     assert (st.p_zero == 0).all() and np.allclose(st.p_positive, 0.8)
+
+
+def test_scarcity_inputs_ignore_later_days():
+    from pricefc.features import SCARCITY_FEATURES
+    hist = synthetic_history()
+    start, end = model.day_bounds("2026-10-20")
+    a = build(hist)
+    changed = hist.copy()
+    changed.loc[changed.index >= end, ["wind_on", "load"]] *= 3
+    b = build(changed)
+    rows = a.index[(a.index >= start) & (a.index < end)]
+    pd.testing.assert_frame_equal(a.loc[rows, SCARCITY_FEATURES], b.loc[rows, SCARCITY_FEATURES])

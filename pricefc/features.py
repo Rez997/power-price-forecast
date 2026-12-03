@@ -35,7 +35,11 @@ NEIGHBOUR_FEATURES = [f"{z}_{k}" for z in ZONES for k in ("lag24", "spread24")] 
 # v5: physical flows and scheduled exchanges of D-2
 FLOW_FEATURES = [f"{p}_{k}" for p in ("flow", "sched") for k in ("net_lag48", "net_d2_mean")] \
     + [f"{p}_{b}_lag48" for p in ("flow", "sched") for b in BORDERS]
-FEATURES = FEATURES + FUEL_FEATURES + NEIGHBOUR_FEATURES + FLOW_FEATURES
+# Scarcity: how tight D is compared with the past year (docs/spike_research.md). All from
+# day-ahead forecasts compared with their own history up to the day before.
+SCARCITY_FEATURES = ["rl_vs_q95", "rl_rank_year", "wind_share", "rl_day_max_vs_q95",
+                     "evening_low_wind", "fuel_x_tight", "nb_rl_vs_q95"]
+FEATURES = FEATURES + FUEL_FEATURES + NEIGHBOUR_FEATURES + FLOW_FEATURES + SCARCITY_FEATURES
 # v6: neighbours' day-ahead load and wind+solar forecasts for D (ENTSO-E, pricefc/entsoe.py).
 # The wind/solar part is published by 18:00 on D-1, so a forecast uses v6 only when every
 # value for D is there and falls back to FEATURES (v5) otherwise (see cli._run_forecast).
@@ -87,7 +91,27 @@ def build(history: pd.DataFrame, market=None, neighbours=None) -> pd.DataFrame:
     hourly, daily = market if market is not None else (pd.DataFrame(), pd.DataFrame())
     _add_market(df, hourly.reindex(df.index), daily, day)
     _add_neighbour_forecasts(df, neighbours if neighbours is not None else pd.DataFrame())
-    return df
+    return _add_scarcity(df)
+
+
+def _add_scarcity(df: pd.DataFrame) -> pd.DataFrame:
+    """Residual load vs its 95th percentile / median over the past year (shifted a day),
+    wind share, the day's peak vs that percentile, windless evening hours, gas cost scaled
+    by tightness, and the same for the neighbours' residual load."""
+    new = {}
+    rl = df.residual_load
+    past = rl.shift(24)
+    q95 = past.rolling(24 * 365, min_periods=24 * 60).quantile(0.95)
+    q50 = past.rolling(24 * 365, min_periods=24 * 60).quantile(0.5)
+    new["rl_vs_q95"] = rl - q95
+    new["rl_rank_year"] = (rl - q50) / (q95 - q50)
+    new["wind_share"] = (df.wind_on + df.wind_off) / df.load
+    new["rl_day_max_vs_q95"] = df.rl_day_max - q95
+    new["evening_low_wind"] = (df.hour.between(16, 20) & (new["wind_share"] < 0.15)).astype(float)
+    new["fuel_x_tight"] = 2 * df.gas * new["rl_rank_year"].clip(lower=0)
+    nq = df.nb_residual.shift(24).rolling(24 * 365, min_periods=24 * 60).quantile(0.95)
+    new["nb_rl_vs_q95"] = df.nb_residual - nq
+    return pd.concat([df, pd.DataFrame(new, index=df.index)], axis=1)
 
 
 def _add_neighbour_forecasts(df: pd.DataFrame, nb: pd.DataFrame) -> None:
