@@ -136,9 +136,34 @@ def summary_en(f: pd.DataFrame, day: str, early: bool) -> str:
 SEPARATOR = "\n\n— — — — —\n\n"
 
 
-def summary(f: pd.DataFrame, day: str, early: bool) -> str:
+def _risk_level(pct: float):
+    if pct <= 10:
+        return "🟢 روز آرام", "🟢 calm day"
+    if pct <= 20:
+        return "🟡 روز عادی", "🟡 normal day"
+    return "🔴 روز پرریسک", "🔴 risky day"
+
+
+def risk_fa(risk: dict) -> list:
+    """Expected RMSE of the forecast (pricefc/rmse_risk.py)."""
+    return ["", f"🎯 خطای مورد انتظار این پیش‌بینی (RMSE): حدود {_fa(risk['expected'], 0)}٪ میانهٔ قیمت، "
+                f"بازهٔ محتمل {_fa(risk['low'], 0)} تا {_fa(risk['high'], 0)}٪ (هدف: زیر ۱۰٪) | "
+                f"{_risk_level(risk['expected'])[0]}"]
+
+
+def risk_en(risk: dict) -> list:
+    return ["", f"🎯 Expected error of this forecast (RMSE): about {risk['expected']:.0f}% of the median price, "
+                f"likely range {risk['low']:.0f}–{risk['high']:.0f}% (target: below 10%) | "
+                f"{_risk_level(risk['expected'])[1]}"]
+
+
+def summary(f: pd.DataFrame, day: str, early: bool, risk: dict = None) -> str:
     """Persian first, then English."""
-    return summary_fa(f, day, early) + SEPARATOR + summary_en(f, day, early)
+    fa, en = summary_fa(f, day, early), summary_en(f, day, early)
+    if risk:
+        fa += "\n" + "\n".join(risk_fa(risk))
+        en += "\n" + "\n".join(risk_en(risk))
+    return fa + SEPARATOR + en
 
 
 def chart(f: pd.DataFrame, day: str) -> bytes:
@@ -297,9 +322,27 @@ def result_summary_en(f: pd.DataFrame, actual, day: str, early: bool) -> str:
     return "\n".join(lines)
 
 
-def result_summary(f: pd.DataFrame, actual, day: str, early: bool) -> str:
+def risk_check(f: pd.DataFrame, actual, risk: dict) -> tuple:
+    """One line (fa, en): the expected RMSE sent with the forecast vs the actual one."""
+    from .rmse_risk import rmse_pct
+    r = rmse_pct(f.forecast, list(actual))
+    inside = risk["low"] <= r <= risk["high"]
+    fa = (f"🎯 خطای مورد انتظار: {_fa(risk['expected'], 0)}٪ (بازه {_fa(risk['low'], 0)} تا "
+          f"{_fa(risk['high'], 0)}٪) | واقعی: {_fa(r)}٪ " + ("✅ داخل بازه" if inside else
+          ("⬆️ بیشتر از بازه" if r > risk["high"] else "⬇️ کمتر از بازه")))
+    en = (f"🎯 Expected error: {risk['expected']:.0f}% (range {risk['low']:.0f}–{risk['high']:.0f}%) | "
+          f"actual: {r:.1f}% " + ("✅ inside the range" if inside else
+                                  ("⬆️ above the range" if r > risk["high"] else "⬇️ below the range")))
+    return fa, en
+
+
+def result_summary(f: pd.DataFrame, actual, day: str, early: bool, risk: dict = None) -> str:
     """Persian first, then English."""
-    return result_summary_fa(f, actual, day, early) + SEPARATOR + result_summary_en(f, actual, day, early)
+    fa, en = result_summary_fa(f, actual, day, early), result_summary_en(f, actual, day, early)
+    if risk:
+        rf, re_ = risk_check(f, actual, risk)
+        fa, en = fa + "\n" + rf, en + "\n" + re_
+    return fa + SEPARATOR + en
 
 
 def result_chart(f: pd.DataFrame, actual, day: str) -> bytes:
@@ -329,13 +372,13 @@ def result_chart(f: pd.DataFrame, actual, day: str) -> bytes:
     return buf.getvalue()
 
 
-def send_result(path, actual, day: str, early: bool, creds=None) -> bool:
+def send_result(path, actual, day: str, early: bool, creds=None, risk: dict = None) -> bool:
     creds = creds or credentials()
     if not creds:
         return False
     token, chat = creds
     f = pd.read_csv(path)
-    text = result_summary(f, actual, day, early)
+    text = result_summary(f, actual, day, early, risk)
     photo = {"photo": (f"{day}_result.png", result_chart(f, actual, day), "image/png")}
     if len(text) <= 1000:  # Telegram captions are limited to 1024 characters
         _call(token, "sendPhoto", {"chat_id": chat, "caption": text}, files=photo)
@@ -346,6 +389,30 @@ def send_result(path, actual, day: str, early: bool, creds=None) -> bool:
     return True
 
 
+def rmse_days_caption(days: pd.DataFrame) -> str:
+    v = days.rmse_pct
+    n, under = len(v), int((v <= 10).sum())
+    nf = lambda k: str(k).translate(FA_DIGITS)
+    fa = (f"📉 RMSE روزانهٔ پیش‌بینی‌های ارسال‌شده، {nf(n)} روز اخیر: میانگین {_fa(v.mean())}٪، "
+          f"میانه {_fa(v.median())}٪؛ {nf(under)} روز از {nf(n)} زیر هدف ۱۰٪")
+    en = (f"📉 Daily RMSE of the forecasts sent, last {n} days: mean {v.mean():.1f}%, "
+          f"median {v.median():.1f}%; {under} of {n} days below the 10% target")
+    return fa + SEPARATOR + en
+
+
+def send_rmse_days(days: pd.DataFrame, creds=None) -> bool:
+    """Chart of the daily RMSE % of the last days (pricefc/rmse_risk.last_days)."""
+    from .rmse_risk import chart
+    creds = creds or credentials()
+    if not creds or not len(days):
+        return False
+    token, chat = creds
+    _call(token, "sendPhoto", {"chat_id": chat, "caption": rmse_days_caption(days)},
+          files={"photo": ("rmse_last_days.png", chart(days), "image/png")})
+    print(f"Telegram: sent RMSE chart of the last {len(days)} days")
+    return True
+
+
 def _call(token, method, data, files=None):
     r = requests.post(API.format(token=token, method=method), data=data, files=files, timeout=60)
     if not r.ok:
@@ -353,14 +420,14 @@ def _call(token, method, data, files=None):
     return r.json()
 
 
-def send_forecast(path, day: str, early: bool, creds=None) -> bool:
+def send_forecast(path, day: str, early: bool, creds=None, risk: dict = None) -> bool:
     creds = creds or credentials()
     if not creds:
         print("Telegram: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set, skipping")
         return False
     token, chat = creds
     f = pd.read_csv(path)
-    _call(token, "sendMessage", {"chat_id": chat, "text": summary(f, day, early)})
+    _call(token, "sendMessage", {"chat_id": chat, "text": summary(f, day, early, risk)})
     _call(token, "sendPhoto", {"chat_id": chat}, files={"photo": (f"{day}.png", chart(f, day), "image/png")})
     with open(path, "rb") as fh:
         _call(token, "sendDocument", {"chat_id": chat}, files={"document": (f"forecast_{day}.csv", fh, "text/csv")})
