@@ -91,10 +91,13 @@ def test_report_sent_once_after_prices_are_known(monkeypatch, tmp_path):
     monkeypatch.setattr(data, "load_history", lambda: hist)
     monkeypatch.setattr(notify, "credentials", lambda: ("T", "1"))
     sent = []
-    monkeypatch.setattr(notify, "send_result", lambda path, a, day, early: sent.append((day, early)) or True)
+    monkeypatch.setattr(notify, "send_result", lambda path, a, day, early, risk=None: sent.append((day, early)) or True)
+    charts = []
+    monkeypatch.setattr(notify, "send_rmse_days", lambda days: charts.append(len(days)) or True)
     cli._report_results()
     cli._report_results()
     assert sent == [("2026-06-07", True)]
+    assert len(charts) == 1  # the RMSE chart of the last days goes out with the new report
 
 
 def test_no_report_before_auction_result(monkeypatch, tmp_path):

@@ -281,8 +281,15 @@ def _notify_once(day: str) -> None:
     if early and not _early_final(day) and not _auction_closed(day):
         print(f"early forecast for {day} is the overnight backup; sending the late-morning one")
         return
+    risk = None
+    try:  # expected RMSE of this forecast (pricefc/rmse_risk.py); optional
+        from . import rmse_risk
+        risk = rmse_risk.expected(path, day)
+        print(f"expected RMSE for {day}: {risk['expected']:.1f}% ({risk['low']:.1f}–{risk['high']:.1f}%)")
+    except Exception as e:
+        print(f"expected RMSE failed: {type(e).__name__}: {e}")
     try:
-        if notify.send_forecast(path, day, early):
+        if notify.send_forecast(path, day, early, risk=risk):
             notify.mark_sent(day)
     except Exception as e:  # a messaging problem must not fail the forecast job
         print(f"Telegram failed: {type(e).__name__}: {e}")
@@ -301,7 +308,9 @@ def _report_results() -> None:
     from . import notify
     if not notify.credentials():
         return
-    history = None
+    from . import rmse_risk
+    history, reported = None, False
+    expected = rmse_risk.logged_expected()
     for day in notify.sent_days():
         if notify.already_sent(day, notify.RESULTS_SENT_FILE):
             continue
@@ -315,10 +324,16 @@ def _report_results() -> None:
         if actual.isna().any():
             continue  # auction result not published yet
         try:
-            if notify.send_result(path, actual.to_numpy(), day, early):
+            if notify.send_result(path, actual.to_numpy(), day, early, risk=expected.get(day)):
                 notify.mark_sent(day, notify.RESULTS_SENT_FILE)
+                reported = True
         except Exception as e:  # a messaging problem must not fail the forecast job
             print(f"Telegram report failed: {type(e).__name__}: {e}")
+    if reported:  # once a day, with the new day's report: RMSE of the last 10 days
+        try:
+            notify.send_rmse_days(rmse_risk.last_days(10))
+        except Exception as e:
+            print(f"Telegram RMSE chart failed: {type(e).__name__}: {e}")
 
 
 def cmd_notify(args) -> int:

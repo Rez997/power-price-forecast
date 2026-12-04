@@ -1,0 +1,73 @@
+name: Expected RMSE backtest
+
+# Replays the forecast from 2022 on (tools/rmse_risk_backtest.py) to build the training
+# table of the expected-RMSE model (data/rmse_risk_days.csv) and its walk-forward report
+# (docs/rmse_risk.md); both are committed back to the branch. ~1 min per retrain, so the
+# period is split into half-years that run in parallel.
+on:
+  workflow_dispatch:
+    inputs:
+      bt_run:
+        description: "Reuse the replay (bt-* artifacts) of this run id; only rebuild the report"
+        required: false
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  run:
+    if: ${{ !inputs.bt_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part:
+          - [2022-01-01, 2022-07-02]
+          - [2022-07-02, 2022-12-31]
+          - [2022-12-31, 2023-07-01]
+          - [2023-07-01, 2023-12-30]
+          - [2023-12-30, 2024-06-29]
+          - [2024-06-29, 2024-12-28]
+          - [2024-12-28, 2025-06-28]
+          - [2025-06-28, 2025-12-27]
+          - [2025-12-27, 2026-06-27]
+          - [2026-06-27, 2026-12-05]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - run: python tools/rmse_risk_backtest.py run ${{ matrix.part[0] }} ${{ matrix.part[1] }} bt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bt-${{ matrix.part[0] }}
+          path: bt/
+
+  report:
+    needs: run
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt tabulate
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "bt-*"
+          merge-multiple: true
+          path: bt
+          run-id: ${{ inputs.bt_run || github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: python tools/rmse_risk_backtest.py table bt
+      - run: python tools/rmse_risk_backtest.py report
+      - run: cat docs/rmse_risk.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Commit table and report to the branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/rmse_risk_days.csv docs/rmse_risk.md
+          git commit -m "Expected RMSE: training table and walk-forward report" || exit 0
+          for i in 1 2 3; do git push origin HEAD:${{ github.ref_name }} && break; git pull --rebase origin ${{ github.ref_name }}; done
