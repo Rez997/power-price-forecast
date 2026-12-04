@@ -134,6 +134,8 @@ def evaluate():
     rows = {k: scores(v) for k, v in variants.items()}
     for k, v in naive.items():
         rows[k] = scores(pd.DataFrame({"actual": test.rmse_pct, "expected": v}))
+        if "RMSE" not in k:  # not an estimate in % of the price: only its ranking counts
+            rows[k]["median_abs_ratio"] = np.nan
     res = pd.DataFrame(rows).T
     yearly = pd.DataFrame({y: scores(g) for y, g in base.groupby(base.index.str[:4])}).T
     imp = rmse_risk.Model(t)
@@ -144,6 +146,7 @@ def evaluate():
 
 
 def report():
+    from pricefc import rmse_risk
     res, yearly, gain, base = evaluate()
     names = {"spearman": "rank corr.", "top20_hit": "top-20 % hit", "top20_mean": "actual RMSE % on flagged-riskiest 20 %",
              "bottom20_mean": "on calmest 20 %", "all_mean": "all days", "over20_caught": "days > 20 % caught",

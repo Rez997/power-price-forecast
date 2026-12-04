@@ -6,15 +6,18 @@ name: Expected RMSE backtest
 # period is split into half-years that run in parallel.
 on:
   workflow_dispatch:
-  push:
-    branches: [claude/project-thread-8hdz0m]
-    paths: [tools/rmse_risk_backtest.py, .github/workflows/rmse-risk.yml]
+    inputs:
+      bt_run:
+        description: "Reuse the replay (bt-* artifacts) of this run id; only rebuild the report"
+        required: false
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   run:
+    if: ${{ !inputs.bt_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -44,6 +47,7 @@ jobs:
 
   report:
     needs: run
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -51,7 +55,12 @@ jobs:
         with: {python-version: "3.12", cache: pip}
       - run: pip install -r requirements.txt tabulate
       - uses: actions/download-artifact@v4
-        with: {pattern: "bt-*", merge-multiple: true, path: bt}
+        with:
+          pattern: "bt-*"
+          merge-multiple: true
+          path: bt
+          run-id: ${{ inputs.bt_run || github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
       - run: python tools/rmse_risk_backtest.py table bt
       - run: python tools/rmse_risk_backtest.py report
       - run: cat docs/rmse_risk.md >> "$GITHUB_STEP_SUMMARY"
