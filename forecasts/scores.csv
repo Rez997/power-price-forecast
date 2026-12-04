@@ -1,4 +1,5 @@
-date,mae_model,mae_baseline,negative_hours,flagged_hours,caught_hours,inside_p10_p90,rmse_model,rmse_baseline
-2026-11-29,10.83,33.29,0,0,0,1.0,,
-2026-11-30,21.82,63.87,0,0,0,0.83,,
-2026-12-01,10.74,34.68,0,0,0,0.96,12.94,42.54
+date,mae_model,mae_baseline,negative_hours,flagged_hours,caught_hours,inside_p10_p90,rmse_model,rmse_baseline,zero_hours,zero_in_le0_flag
+2026-11-29,10.83,33.29,0,0,0,1.0,,,,
+2026-11-30,21.82,63.87,0,0,0,0.83,,,,
+2026-12-01,10.74,34.68,0,0,0,0.96,12.94,42.54,,
+2026-12-05,67.24,218.54,0,0,0,0.33,85.18,266.19,0.0,0.0
