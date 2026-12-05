@@ -260,6 +260,9 @@ def test_band_is_ordered_and_calibrated_on_history():
     rows = feats[(feats.index >= start)].head(24)
     lo, hi = band.predict(rows)
     assert len(lo) == 24 and (lo <= hi).all() and np.isfinite(band.adjust)
+    p25, p50, p75 = band.predict_mid(rows)
+    assert (lo <= p25).all() and (p25 <= p50).all() and (p50 <= p75).all() and (p75 <= hi).all()
+    assert np.isfinite(band.mid_k) and band.mid_k > 0
 
 
 def test_archive_fills_older_hours_and_live_data_wins(tmp_path, monkeypatch):
