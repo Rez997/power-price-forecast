@@ -92,22 +92,42 @@ def predict_day(model, feats: pd.DataFrame, day) -> pd.DataFrame:
 
 # ---------------------------------------------------------------- P10/P90 band
 
-BAND_QUANTILES = (0.1, 0.9)
+# The P10/P90 band is built from quantile models at 0.2/0.8, widened by calibration to an
+# 82 % target. Walk-forward 2022–2026 (docs/band_research.md): narrower than 0.1/0.9 models
+# calibrated to 80 % (5 years -2 %, Aug–Dec 2026 -10 %) with coverage 82 % / 80 % instead of
+# 80 % / 80 %. The 0.1/0.9 models overfit the tails (58 % inside before calibration), so the
+# constant correction had to be large in every hour.
+BAND_QUANTILES = (0.2, 0.8)
+BAND_LEVEL = 0.82
+MID_QUANTILES = (0.25, 0.5, 0.75)
 CALIBRATION_DAYS = 60  # conformal calibration: how far the band missed on the last 60 days
+# Extra LightGBM settings for the P10/P90 models and the P25/P50/P75 models (on top of the
+# point model's settings). The P25/P50/P75 ones are the regularised trees of the study.
+BAND_PARAMS: dict = {}
+MID_PARAMS = dict(num_leaves=15, min_child_samples=300, colsample_bytree=0.7,
+                  subsample=0.8, subsample_freq=1, reg_lambda=10)
+MID_FLOOR = 2.5  # EUR/MWh: smallest half-width used to scale the P25/P75 calibration
 
 
 class Band:
-    """P10/P90 of the price from quantile regression on the point model's inputs, widened
-    (or narrowed) by split-conformal calibration so that ~80 % of hours land inside.
+    """P10/P90 of the price from quantile regression on the point model's inputs (models at
+    BAND_QUANTILES), widened by split-conformal calibration so that ~BAND_LEVEL of hours
+    land inside.
 
     The quantile models are first fitted without the last CALIBRATION_DAYS and scored on
-    them; the 80 % quantile of the misses max(p10 - price, price - p90) is the correction.
-    Then they are refitted on everything. Walk-forward 2022–2026 (docs/quantile_research.md):
-    coverage 80 % instead of 73 % with the old band, same width, lower pinball loss.
+    them; the BAND_LEVEL quantile of the misses max(low - price, price - high) is the
+    correction. Then they are refitted on everything. Walk-forward 2022–2026:
+    docs/quantile_research.md (calibration), docs/band_research.md (0.2/0.8 models, 82 %).
+
+    P25/P50/P75 (a 50 % band and the median, as probabilistic vendors publish them):
+    quantile models at 0.25/0.5/0.75; P25/P75 are stretched around P50 by a factor
+    `mid_k` calibrated on the same 60 days so that ~50 % of hours land inside
+    (docs/band_research.md).
     """
 
-    def __init__(self, low, high, adjust):
+    def __init__(self, low, high, adjust, mid=None, mid_k=1.0):
         self.low, self.high, self.adjust = low, high, adjust
+        self.mid, self.mid_k = mid, mid_k
 
     def predict(self, rows: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
         lo = rows.price_lag_24.to_numpy() + self.low.predict(rows[self.low.feature_name_])
@@ -115,12 +135,26 @@ class Band:
         lo, hi = np.minimum(lo, hi), np.maximum(lo, hi)
         return lo - self.adjust, hi + self.adjust
 
+    def predict_mid(self, rows: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """P25, P50, P75, kept inside P10..P90."""
+        q = _mid_raw(self.mid, rows)
+        dl, du = np.maximum(q[1] - q[0], MID_FLOOR), np.maximum(q[2] - q[1], MID_FLOOR)
+        lo, hi = self.predict(rows)
+        p50 = np.clip(q[1], lo, hi)
+        return np.clip(p50 - self.mid_k * dl, lo, p50), p50, np.clip(p50 + self.mid_k * du, p50, hi)
 
-def _fit_quantiles(train_df, until, half_life_days, params, features):
+
+def _mid_raw(models, rows):
+    base = rows.price_lag_24.to_numpy()
+    return np.sort([base + m.predict(rows[m.feature_name_]) for m in models], axis=0)
+
+
+def _fit_quantiles(train_df, until, half_life_days, params, features, quantiles=BAND_QUANTILES,
+                   extra=None):
     w = recency_weights(train_df.index, until, half_life_days)
     out = []
-    for a in BAND_QUANTILES:
-        p = dict(params, objective="quantile", alpha=a)
+    for a in quantiles:
+        p = dict(params, **(BAND_PARAMS if extra is None else extra), objective="quantile", alpha=a)
         m = LGBMRegressor(**p)
         m.fit(train_df[features], train_df.target, sample_weight=w)
         out.append(m)
@@ -128,7 +162,7 @@ def _fit_quantiles(train_df, until, half_life_days, params, features):
 
 
 def train_band(feats: pd.DataFrame, until: pd.Timestamp, features=None,
-               half_life_days=ACTIVE, window_days=ACTIVE, params=None) -> Band:
+               half_life_days=ACTIVE, window_days=ACTIVE, params=None, mid=True) -> Band:
     if half_life_days is ACTIVE or window_days is ACTIVE or params is None:
         from .tuning import active_settings, _lgbm
         active = active_settings()
@@ -141,14 +175,22 @@ def train_band(feats: pd.DataFrame, until: pd.Timestamp, features=None,
     if window_days:
         d = d[d.index >= until - pd.Timedelta(days=window_days)]
     cut = until - pd.Timedelta(days=CALIBRATION_DAYS)
-    adjust = 0.0
+    adjust, mid_k = 0.0, 1.0
     if (d.index < cut).sum() > 24 * 180:
-        low, high = _fit_quantiles(d[d.index < cut], cut, half_life_days, params, features)
+        early = d[d.index < cut]
+        low, high = _fit_quantiles(early, cut, half_life_days, params, features)
         cal = d[d.index >= cut]
+        y = cal.target.to_numpy()
         lo = low.predict(cal[features])
         hi = high.predict(cal[features])
         lo, hi = np.minimum(lo, hi), np.maximum(lo, hi)
-        miss = np.maximum(lo - cal.target.to_numpy(), cal.target.to_numpy() - hi)
-        adjust = float(np.quantile(miss, 0.8))
+        miss = np.maximum(lo - y, y - hi)
+        adjust = float(np.quantile(miss, BAND_LEVEL))
+        if mid:
+            q = np.sort([m.predict(cal[features]) for m in
+                         _fit_quantiles(early, cut, half_life_days, params, features, MID_QUANTILES, MID_PARAMS)], axis=0)
+            dl, du = np.maximum(q[1] - q[0], MID_FLOOR), np.maximum(q[2] - q[1], MID_FLOOR)
+            mid_k = float(np.quantile(np.maximum((q[1] - y) / dl, (y - q[1]) / du), 0.5))
     low, high = _fit_quantiles(d, until, half_life_days, params, features)
-    return Band(low, high, adjust)
+    mids = _fit_quantiles(d, until, half_life_days, params, features, MID_QUANTILES, MID_PARAMS) if mid else None
+    return Band(low, high, adjust, mids, mid_k)

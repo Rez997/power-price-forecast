@@ -175,6 +175,8 @@ def chart(f: pd.DataFrame, day: str) -> bytes:
     fig, ax = plt.subplots(figsize=(10, 5.2), dpi=150)
     if {"price_p10", "price_p90"} <= set(f.columns):
         ax.fill_between(x, f.price_p10, f.price_p90, color="#0B7A84", alpha=0.15, label="p10–p90 range")
+    if {"price_p25", "price_p75"} <= set(f.columns):
+        ax.fill_between(x, f.price_p25, f.price_p75, color="#0B7A84", alpha=0.22, label="p25–p75 range")
     ax.plot(x, f.baseline, color="#C27A22", lw=1.5, ls="--", label="yesterday (baseline)")
     ax.plot(x, f.forecast, color="#0B7A84", lw=2.5, marker="o", ms=3.5, label="forecast")
     ax.axhline(0, color="#888", lw=0.8)
@@ -225,6 +227,8 @@ def accuracy(f: pd.DataFrame, actual) -> dict:
         if out["mean_actual"] else float("nan")
     if {"price_p10", "price_p90"} <= set(f.columns):
         out["inside_range"] = int(((a >= f.price_p10) & (a <= f.price_p90)).sum())
+    if {"price_p25", "price_p75"} <= set(f.columns):
+        out["inside_mid"] = int(((a >= f.price_p25) & (a <= f.price_p75)).sum())
     if "p_negative" in f:
         neg, flag = a < 0, f.p_negative >= 0.5
         out["negative_hours"], out["negative_caught"] = int(neg.sum()), int((neg & flag).sum())
@@ -271,6 +275,8 @@ def result_summary_fa(f: pd.DataFrame, actual, day: str, early: bool) -> str:
              f"بزرگ‌ترین اختلاف: ساعت {_hour(f.time[w])}، پیش‌بینی {_fa(f.forecast[w])} و واقعی {_fa(a[w])}"]
     if "inside_range" in s:
         lines.append(f"قیمت واقعی داخل بازهٔ p10–p90: {n(s['inside_range'])} از {n(s['hours'])} ساعت")
+    if "inside_mid" in s:
+        lines.append(f"قیمت واقعی داخل بازهٔ p25–p75: {n(s['inside_mid'])} از {n(s['hours'])} ساعت")
     if s.get("negative_hours") or s.get("false_alarms"):
         lines.append(f"ساعت‌های منفی: {n(s['negative_hours'])}، پیش‌بینی‌شده: {n(s['negative_caught'])}، "
                      f"هشدار اشتباه: {n(s['false_alarms'])}")
@@ -311,6 +317,8 @@ def result_summary_en(f: pd.DataFrame, actual, day: str, early: bool) -> str:
              f"Biggest miss: {h(f.time[w])}, forecast {f.forecast[w]:.1f} vs actual {a[w]:.1f}"]
     if "inside_range" in s:
         lines.append(f"Actual inside the p10–p90 range: {s['inside_range']} of {s['hours']} hours")
+    if "inside_mid" in s:
+        lines.append(f"Actual inside the p25–p75 range: {s['inside_mid']} of {s['hours']} hours")
     if s.get("negative_hours") or s.get("false_alarms"):
         lines.append(f"Negative hours: {s['negative_hours']}, predicted: {s['negative_caught']}, "
                      f"false alarms: {s['false_alarms']}")
@@ -354,6 +362,8 @@ def result_chart(f: pd.DataFrame, actual, day: str) -> bytes:
     fig, ax = plt.subplots(figsize=(10, 5.2), dpi=150)
     if {"price_p10", "price_p90"} <= set(f.columns):
         ax.fill_between(x, f.price_p10, f.price_p90, color="#0B7A84", alpha=0.13, label="forecast p10–p90")
+    if {"price_p25", "price_p75"} <= set(f.columns):
+        ax.fill_between(x, f.price_p25, f.price_p75, color="#0B7A84", alpha=0.2, label="forecast p25–p75")
     ax.plot(x, f.baseline, color="#C27A22", lw=1.5, ls="--", label=f"yesterday (baseline)  MAE {s['mae_baseline']:.1f}")
     ax.plot(x, f.forecast, color="#0B7A84", lw=2.3, marker="o", ms=3, label=f"forecast  MAE {s['mae']:.1f}")
     ax.plot(x, list(actual), color="#13222B", lw=2.3, label="actual day-ahead price")
