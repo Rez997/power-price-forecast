@@ -413,11 +413,29 @@ def send_rmse_days(days: pd.DataFrame, creds=None) -> bool:
     return True
 
 
-def _call(token, method, data, files=None):
-    r = requests.post(API.format(token=token, method=method), data=data, files=files, timeout=60)
-    if not r.ok:
-        raise RuntimeError(f"Telegram {method} failed: HTTP {r.status_code} {r.text[:200]}")
-    return r.json()
+RETRY_WAIT = (5, 20, 60)  # seconds between tries: a short Telegram or network hiccup must not lose the day
+
+
+def _call(token, method, data, files=None, wait=RETRY_WAIT):
+    """POST to the Bot API; retries network errors, 429 and 5xx, not other 4xx (bad token, chat)."""
+    import time
+    for attempt in range(len(wait) + 1):
+        for part in (files or {}).values():  # rewind file handles sent by an earlier try
+            if hasattr(part[1], "seek"):
+                part[1].seek(0)
+        try:
+            r = requests.post(API.format(token=token, method=method), data=data, files=files, timeout=60)
+        except requests.RequestException as e:
+            err, retry = f"{type(e).__name__}: {e}", True
+        else:
+            if r.ok:
+                return r.json()
+            err = f"HTTP {r.status_code} {r.text[:200]}"
+            retry = r.status_code == 429 or r.status_code >= 500
+        if not retry or attempt == len(wait):
+            raise RuntimeError(f"Telegram {method} failed: {err}")
+        print(f"Telegram {method}: {err}; retrying in {wait[attempt]} s")
+        time.sleep(wait[attempt])
 
 
 def send_forecast(path, day: str, early: bool, creds=None, risk: dict = None) -> bool:

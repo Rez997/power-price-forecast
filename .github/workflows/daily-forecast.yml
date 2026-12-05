@@ -14,6 +14,16 @@ on:
     - cron: "30 9 * * *"
     - cron: "5 12 * * *"
     - cron: "35 12 * * *"
+    # Extra tries at odd minutes (GitHub drops or delays many runs, worst on the full hour).
+    # Each run is idempotent: it sends only what has not gone out yet. UTC; Berlin +1 in winter.
+    - cron: "47 9 * * *"
+    - cron: "23 10 * * *"
+    - cron: "53 10 * * *"
+    - cron: "41 11 * * *"
+    - cron: "13 13 * * *"
+    - cron: "47 13 * * *"
+    - cron: "37 14 * * *"
+    - cron: "19 15 * * *"
   workflow_dispatch:
 
 permissions:
@@ -46,7 +56,20 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           # Optional: neighbours' forecasts for v6; without it the forecast runs as v5.
           ENTSOE_API_KEY: ${{ secrets.ENTSOE_API_KEY || secrets.ENTSONE_API_KEY }}
+      # Alerts on Telegram only if a forecast or accuracy report is past its deadline and
+      # still not sent after this run's own try (tools/watchdog.py). Runs even if the step
+      # above failed; standard library only.
+      - name: Delivery watchdog
+        id: watchdog
+        if: always()
+        continue-on-error: true
+        run: python tools/watchdog.py
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       - name: Commit results
+        # Also after a failed step, so "already sent" marks are kept and nothing is sent twice.
+        if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -61,3 +84,6 @@ jobs:
               git pull --rebase origin main
             done
           fi
+      - name: Fail the run if a daily message is overdue
+        if: steps.watchdog.outcome == 'failure'
+        run: exit 1
