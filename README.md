@@ -112,6 +112,8 @@ Once a day, as soon as the pre-auction forecast is ready, the job sends a Telegr
 
 After the auction result is published, the next run sends a short accuracy report for that day, once: hourly error (€/MWh and % of the average price), forecast vs actual daily average, hours within 10%, the biggest miss, p10–p90 coverage and the comparison with yesterday's price, plus a chart of forecast vs actual. Both messages are written in Persian and then English. Reported days are listed in `forecasts/telegram_results_sent.txt`.
 
+**Self-healing delivery.** Telegram calls retry network errors and server errors. The Daily forecast workflow runs at many extra odd-minute times, and every run sends only what has not gone out yet, so a dropped or failed run is made up by the next one. At the end of every run `tools/watchdog.py` checks the deadlines (forecast for D by 12:30 Berlin on D-1, accuracy report by 15:30). Only if something is still missing does it send one ⚠️ alert to Telegram, and a ✅ message once it has gone out (`forecasts/telegram_alerts.txt`). No alert means everything arrived.
+
 ---
 
 ## 📅 10-Year Backtest (2016 – 2026)
