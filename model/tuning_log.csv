@@ -1,0 +1,2 @@
+date,eval_from,eval_to,hours,rmse_baseline,rmse_active,rmse_best,mae_baseline,mae_active,mae_best,candidates,promoted,settings,minutes
+2026-12-06,2026-06-07,2026-12-05,4321,67.33,31.23,31.101,40.896,17.26,17.045,8,False,"{""half_life_days"": 365, ""lgbm"": {""alpha"": 50, ""learning_rate"": 0.03, ""min_child_samples"": 50, ""n_estimators"": 800, ""num_leaves"": 31, ""objective"": ""huber"", ""verbose"": -1}, ""window_days"": null}",43.4
