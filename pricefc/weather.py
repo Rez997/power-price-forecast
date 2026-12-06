@@ -31,17 +31,29 @@ GROUPS = [("on_", WIND_SITES, ["wind_speed_100m"]),
           ("sol_", SOLAR_SITES, ["shortwave_radiation", "cloud_cover"])]
 
 
-def _get(url, params, retries=4):
+def _retry_wait(err: requests.RequestException, attempt: int) -> float:
+    """Seconds to wait before the next try. Open-Meteo answers 429 when the shared
+    GitHub runner IPs hit its per-minute limit; a few seconds is not enough then."""
+    resp = getattr(err, "response", None)
+    if resp is not None and resp.status_code == 429:
+        try:
+            return min(float(resp.headers.get("Retry-After", "")), 120.0)
+        except ValueError:
+            return 30.0 * (attempt + 1)
+    return 5.0 * (attempt + 1)
+
+
+def _get(url, params, retries=4, sleep=time.sleep):
     for i in range(retries):
         try:
             r = requests.get(url, params=params, timeout=120,
                              headers={"User-Agent": "power-price-forecast"})
             r.raise_for_status()
             return r.json()
-        except requests.RequestException:
+        except requests.RequestException as e:
             if i == retries - 1:
                 raise
-            time.sleep(5 * (i + 1))
+            sleep(_retry_wait(e, i))
 
 
 def _fetch(url, sites, variables, extra) -> pd.DataFrame:
