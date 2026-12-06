@@ -90,7 +90,8 @@ def _run_forecast(history, day, out_dir, extra=None, allow_missing=False, replac
     # P10/P90: quantile regression on the same inputs, conformally calibrated (model.Band).
     band = model.train_band(feats, start, features=FEATURES_V6 if v6 else None)
     risk["price_p10"], risk["price_p90"] = band.predict(feats.loc[pred.index])
-    print(f"P10/P90 band: conformal correction {band.adjust:+.1f} EUR/MWh")
+    risk["price_p25"], risk["price_p50"], risk["price_p75"] = band.predict_mid(feats.loc[pred.index])
+    print(f"P10/P90 band: conformal correction {band.adjust:+.1f} EUR/MWh; P25/P75 factor {band.mid_k:.2f}")
     states = zero_price.predict(zero_price.train(feats, start), feats, pred.index, risk.p_negative)
     sd = negative.supply_demand(feats, pred.index)
     out = pd.DataFrame({
@@ -102,6 +103,9 @@ def _run_forecast(history, day, out_dir, extra=None, allow_missing=False, replac
         "p_positive": states.p_positive.round(3).to_numpy(),
         "price_p10": risk.price_p10.round(2).to_numpy(),
         "price_p90": risk.price_p90.round(2).to_numpy(),
+        "price_p25": risk.price_p25.round(2).to_numpy(),
+        "price_p50": risk.price_p50.round(2).to_numpy(),
+        "price_p75": risk.price_p75.round(2).to_numpy(),
         **{c: sd[c].round(0).to_numpy() for c in sd},
         # When the forecast was made, to tell pre-auction forecasts from late ones.
         "generated_at": pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%dT%H:%MZ"),
@@ -173,6 +177,8 @@ def _negative_scores(f: pd.DataFrame, actual: pd.Series) -> dict:
         "flagged_hours": int(flag.sum()),
         "caught_hours": int((neg & flag).sum()),
         "inside_p10_p90": round(float(((actual >= f.price_p10) & (actual <= f.price_p90)).mean()), 2),
+        **({"inside_p25_p75": round(float(((actual >= f.price_p25) & (actual <= f.price_p75)).mean()), 2)}
+           if {"price_p25", "price_p75"} <= set(f.columns) else {}),
         **_zero_scores(f, actual),
     }
 

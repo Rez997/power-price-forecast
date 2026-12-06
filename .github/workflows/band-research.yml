@@ -1,0 +1,39 @@
+name: Band research
+
+# Sharper P10/P90 band at the same coverage (tools/band_research.py). Reuses the hourly
+# walk-forward quantiles of the Quantile research run; only the calibration changes.
+on:
+  workflow_dispatch:
+    inputs:
+      q_run:
+        description: "Quantile research run id whose q-* artifacts to use"
+        required: false
+  push:
+    branches: [claude/project-thread-o8tao1]
+    paths: [tools/band_research.py, .github/workflows/band-research.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "q-*"
+          merge-multiple: true
+          run-id: ${{ inputs.q_run || '46889233813' }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: python tools/band_research.py
+      - run: cat band_research.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: band-report
+          path: band_research.*
