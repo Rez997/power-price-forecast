@@ -44,3 +44,25 @@ def test_early_forecast_runs_end_to_end():
     assert len(pred) == 24 and pred.forecast.notna().all()
     assert not feats.loc[pred.index, CORE_FEATURES].isna().any().any()
     assert set(FEATURES) <= set(feats.columns)
+
+
+def test_get_waits_longer_on_rate_limit(monkeypatch):
+    import requests
+    from pricefc import weather
+
+    class Resp:
+        def __init__(self, code, headers=None):
+            self.status_code, self.headers = code, headers or {}
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise requests.HTTPError(f"{self.status_code}", response=self)
+
+        def json(self):
+            return {"ok": True}
+
+    answers = iter([Resp(429), Resp(429, {"Retry-After": "7"}), Resp(500), Resp(200)])
+    monkeypatch.setattr(requests, "get", lambda *a, **k: next(answers))
+    waits = []
+    assert weather._get("u", {}, sleep=waits.append) == {"ok": True}
+    assert waits == [30.0, 7.0, 15.0]
