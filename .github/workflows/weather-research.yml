@@ -1,0 +1,74 @@
+name: Weather research
+
+# Better weather inputs for the early forecast (tools/weather_research.py): several weather
+# models, capacity-weighted points, per-TSO-zone mapping, temperature and must-run inputs.
+# The report is in the run summary and the weather-research artifact.
+on:
+  workflow_dispatch:   # Actions tab -> Weather research -> Run workflow
+  push:
+    branches: [claude/project-thread-h4ge2d]
+    paths: [tools/weather_research.py, .github/workflows/weather-research.yml]
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [smard, cur_archive, cur_d1,
+               new_archive_icon_seamless, new_archive_ecmwf_ifs025, new_archive_gfs_seamless,
+               new_d1_icon_seamless, new_d1_ecmwf_ifs025, new_d1_gfs_seamless]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - run: python tools/weather_research.py fetch ${{ matrix.part }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: data-${{ matrix.part }}
+          path: "*.csv"
+
+  year:
+    needs: fetch
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        year: [2022, 2023, 2024, 2025, 2026]
+        variant: [current, multi, zones, zones_extra]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with: {pattern: "data-*", merge-multiple: true}
+      - run: python tools/weather_research.py year ${{ matrix.year }} ${{ matrix.variant }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pred-${{ matrix.year }}-${{ matrix.variant }}
+          path: |
+            pred_${{ matrix.year }}_${{ matrix.variant }}.csv
+            gen_${{ matrix.year }}_${{ matrix.variant }}.csv
+
+  report:
+    needs: year
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with: {pattern: "*", merge-multiple: true}
+      - run: python tools/weather_research.py report
+      - run: cat weather_research.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: weather-research
+          path: weather_research.md
