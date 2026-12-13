@@ -1,0 +1,21 @@
+{
+  "half_life_days": 365,
+  "window_days": null,
+  "lgbm": {
+    "objective": "huber",
+    "alpha": 50,
+    "n_estimators": 800,
+    "learning_rate": 0.1,
+    "num_leaves": 31,
+    "min_child_samples": 50,
+    "verbose": -1,
+    "colsample_bytree": 1.0
+  },
+  "promoted_on": "2026-12-13",
+  "rmse": 31.21,
+  "rmse_before": 32.271,
+  "mae": 17.516,
+  "mae_before": 17.923,
+  "eval_from": "2026-06-15",
+  "eval_to": "2026-12-13"
+}
