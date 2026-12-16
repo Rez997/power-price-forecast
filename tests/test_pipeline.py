@@ -232,7 +232,9 @@ def test_early_final_needs_real_load_or_late_morning(tmp_path, monkeypatch):
     assert not cli._early_final("2026-12-02")
     write("2026-12-01T06:00Z", False)      # SMARD load already published
     assert cli._early_final("2026-12-02")
-    write("2026-12-01T09:30Z", True)       # 10:30 Berlin
+    write("2026-12-01T09:30Z", True)       # 10:30 Berlin: keep waiting for SMARD load
+    assert not cli._early_final("2026-12-02")
+    write("2026-12-01T10:31Z", True)       # 11:31 Berlin: last chance before the auction
     assert cli._early_final("2026-12-02")
 
 
@@ -312,3 +314,18 @@ def test_scarcity_inputs_ignore_later_days():
     b = build(changed)
     rows = a.index[(a.index >= start) & (a.index < end)]
     pd.testing.assert_frame_equal(a.loc[rows, SCARCITY_FEATURES], b.loc[rows, SCARCITY_FEATURES])
+
+
+def test_retrain_window_is_the_two_hours_before_the_auction(monkeypatch):
+    from pricefc import cli
+
+    def at(berlin):
+        now = pd.Timestamp(berlin, tz=config.TZ)
+        monkeypatch.setattr(pd.Timestamp, "now", classmethod(lambda cls, tz=None: now))
+        return cli._in_retrain_window("2026-12-02")
+
+    assert not at("2026-12-01 03:00")   # overnight backup only
+    assert at("2026-12-01 10:00")
+    assert at("2026-12-01 11:40")
+    assert not at("2026-12-01 11:50")   # too close to the auction to start another
+    assert not at("2026-12-01 12:05")   # auction closed
