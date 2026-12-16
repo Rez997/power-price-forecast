@@ -157,13 +157,22 @@ def cmd_early(args) -> int:
     # Long history for the weather -> wind/solar mapping and the price model.
     history = data.with_archive(history, "history")
     w = data.with_archive(w, "weather")
-    inputs, load_fallback = weather.early_inputs(history, w, day)
+    multi = None
+    try:  # multi-model weather (pricefc/weather_multi.py); single-model weather if missing
+        from . import weather_multi
+        m = weather_multi.update() if not args.offline else weather_multi.load()
+        multi = m if weather_multi.covers(m, day) else None
+    except Exception as e:  # noqa: BLE001
+        print(f"multi-model weather unavailable: {type(e).__name__}: {e}")
+    print(f"early forecast weather: {'multi-model' if multi is not None else 'single model'}")
+    inputs, load_fallback = weather.early_inputs(history, w, day, multi=multi)
     if load_fallback:
         print("SMARD load forecast for the day is not published yet; using last week's load")
     # Before the auction a newer early forecast may replace the day's file; after it
     # (--force) the run is archived only, so the scored early forecast stays pre-auction.
     return _run_forecast(inputs, day, config.EARLY_DIR,
-                         extra={"load_from_last_week": load_fallback},
+                         extra={"load_from_last_week": load_fallback,
+                                "weather": "multi" if multi is not None else "single"},
                          allow_missing=True, replace=now < close)
 
 
@@ -237,6 +246,11 @@ def cmd_daily(args) -> int:
     try:  # keep weather current every run (first run back-fills the archive)
         from . import weather
         weather.update(data.load_history().index.min())
+        try:  # multi-model weather; a failure here keeps the single-model fallback
+            from . import weather_multi
+            weather_multi.update()
+        except Exception as e:  # noqa: BLE001
+            print(f"multi-model weather update failed: {type(e).__name__}: {e}")
         # The early forecast is made in the first run of the day as a backup, then remade
         # in a late-morning run (before the 12:00 auction) once SMARD has D's load forecast
         # and the weather is fresher: about 7 % lower RMSE (docs/backtest_early.md).

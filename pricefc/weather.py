@@ -156,15 +156,21 @@ def to_generation(weather: pd.DataFrame, history: pd.DataFrame, fit_until: pd.Ti
     return out
 
 
-def early_inputs(history: pd.DataFrame, weather: pd.DataFrame, day) -> tuple[pd.DataFrame, bool]:
+def early_inputs(history: pd.DataFrame, weather: pd.DataFrame, day,
+                 multi: pd.DataFrame | None = None) -> tuple[pd.DataFrame, bool]:
     """History where wind/solar come from weather, for a pre-auction forecast of `day`.
 
+    With `multi` (weather_multi inputs that cover `day`), wind/solar come from the
+    multi-model mapping; hours it does not cover fall back to the single-model mapping.
     Returns the frame and whether the load for `day` had to be filled with last week's
     values because SMARD's load forecast was not published yet.
     """
     from .model import day_bounds
     start, end = day_bounds(day)
     gen = to_generation(weather, history, fit_until=start)
+    if multi is not None:
+        from . import weather_multi
+        gen = weather_multi.to_generation(multi, history, fit_until=start).combine_first(gen)
     h = history.reindex(history.index.union(gen.index))
     for c in TARGETS:
         h[c] = gen[c].reindex(h.index)
