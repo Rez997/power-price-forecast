@@ -240,7 +240,9 @@ def cmd_daily(args) -> int:
         # The early forecast is made in the first run of the day as a backup, then remade
         # in a late-morning run (before the 12:00 auction) once SMARD has D's load forecast
         # and the weather is fresher: about 7 % lower RMSE (docs/backtest_early.md).
-        if not early_path(day).exists() or not _early_final(day):
+        # From 10:00 Berlin until the auction every run retrains and remakes it (about
+        # every 15 minutes, see daily-forecast.yml), so it always has the newest inputs.
+        if not early_path(day).exists() or not _early_final(day) or _in_retrain_window(day):
             args.force, args.offline = False, True
             cmd_early(args)
     except Exception as e:  # a weather outage must not stop the SMARD forecast
@@ -256,18 +258,41 @@ def cmd_daily(args) -> int:
     return rc
 
 
-EARLY_FINAL_HOUR = 10  # Europe/Berlin: an early forecast made from then on is the final one
+# Europe/Berlin: an early forecast made from then on is final even with last week's load.
+# Until then each run remakes it (every 15 min from 10:00, see daily-forecast.yml) so it
+# picks up SMARD's load forecast for D once published: on 2026-12-15 the 10:00 forecast
+# used last week's load (3-6 GW too high) and became final, RMSE 33.6 vs baseline 16.6.
+EARLY_FINAL_TIME = (11, 30)
 
 
 def _early_final(day: str) -> bool:
-    """The early forecast for `day` is final: made with D's real load forecast or late in the morning."""
+    """The early forecast for `day` is final: made with D's real load forecast or just before the auction."""
     path = early_path(day)
     if not path.exists():
         return False
     f = pd.read_csv(path, nrows=1)
     made = pd.Timestamp(f.generated_at.iloc[0]).tz_convert(config.TZ)
     with_load = "load_from_last_week" in f and not bool(f.load_from_last_week.iloc[0])
-    return with_load or made.hour >= EARLY_FINAL_HOUR
+    return with_load or (made.hour, made.minute) >= EARLY_FINAL_TIME
+
+
+def _in_retrain_window(day: str) -> bool:
+    """10:00 Berlin until shortly before the auction: retrain every run (about every 15 min)."""
+    now = pd.Timestamp.now(tz=config.TZ)
+    close = (pd.Timestamp(day) - pd.Timedelta(days=1)).tz_localize(config.TZ) \
+        + pd.Timedelta(hours=config.AUCTION_CLOSE_HOUR)
+    return close - pd.Timedelta(hours=2) <= now < close - pd.Timedelta(minutes=RETRAIN_STOP_MINUTES)
+
+
+def cmd_early_pending(args) -> int:
+    """Exit 0 while the job should stay alive and retrain again (daily-forecast.yml), else 1."""
+    pending = _in_retrain_window(args.day or _tomorrow())
+    print("in the pre-auction window: retrain again in 15 minutes" if pending else "outside the window")
+    return 0 if pending else 1
+
+
+# The last retrain starts at least this long before the 12:00 auction (a run takes ~3 min).
+RETRAIN_STOP_MINUTES = 15
 
 
 def _auction_closed(day: str) -> bool:
@@ -396,6 +421,8 @@ def main(argv=None) -> int:
     n = sub.add_parser("notify", help="send a forecast to Telegram (manual / test)")
     n.add_argument("--day", help="local date YYYY-MM-DD (default: latest forecast)")
     n.add_argument("--test", action="store_true", help="send a connection test message first")
+    w = sub.add_parser("early-pending", help="exit 0 while in the 10:00-12:00 Berlin retrain window")
+    w.add_argument("--day", help=argparse.SUPPRESS)
     d = sub.add_parser("daily")
     d.add_argument("--day", help=argparse.SUPPRESS)
     b = sub.add_parser("backtest")
@@ -413,7 +440,7 @@ def main(argv=None) -> int:
     t.add_argument("--budget-minutes", type=float, default=40)
     args = p.parse_args(argv)
     handler = {"update": cmd_update, "forecast": cmd_forecast, "early": cmd_early, "notify": cmd_notify, "evaluate": cmd_evaluate,
-               "daily": cmd_daily, "backtest": cmd_backtest, "tune": cmd_tune}[args.cmd]
+               "daily": cmd_daily, "early-pending": cmd_early_pending, "backtest": cmd_backtest, "tune": cmd_tune}[args.cmd]
     return handler(args) or 0
 
 

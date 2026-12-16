@@ -24,6 +24,9 @@ on:
     - cron: "47 13 * * *"
     - cron: "37 14 * * *"
     - cron: "19 15 * * *"
+    # Every 15 minutes in the hours before the auction (08:03-10:48 UTC covers 10:00-12:00
+    # Berlin in winter and summer), in case no run is alive in that window yet.
+    - cron: "3,18,33,48 8-10 * * *"
   workflow_dispatch:
 
 permissions:
@@ -49,7 +52,15 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - name: Update data, score past forecasts, retrain and forecast tomorrow
-        run: python -m pricefc daily
+        # From 10:00 Berlin until shortly before the 12:00 auction the run stays alive and
+        # retrains + remakes the early forecast every 15 minutes with the newest SMARD and
+        # weather data, so it does not depend on GitHub cron firing (it often drops runs).
+        run: |
+          python -m pricefc daily
+          while python -m pricefc early-pending; do
+            sleep $(( 900 - $(date +%s) % 900 ))
+            python -m pricefc daily
+          done
         env:
           # Optional: without these secrets the Telegram step is skipped.
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
