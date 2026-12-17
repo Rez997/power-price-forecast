@@ -1,0 +1,90 @@
+name: Multi-model weather
+
+# Builds data/archive/weather_multi.csv.gz (frozen history for the multi-model weather
+# inputs, pricefc/weather_multi.py) and checks the early forecast with it against the
+# single-model weather, with the production price model (tools/build_weather_multi.py).
+# Data: the weather research run's per-point weather and the Early backtest's history.
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/project-thread-5dzopf]
+    paths: [tools/build_weather_multi.py, .github/workflows/weather-multi.yml]
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "data-new_archive_*"
+          merge-multiple: true
+          run-id: "48987393424"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: python tools/build_weather_multi.py archive
+      - name: Commit archive
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/archive/weather_multi.csv.gz
+          git commit -m "Add multi-model weather archive" || exit 0
+          for i in 1 2 3; do git pull --rebase -q && git push && break; sleep 10; done
+
+  year:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        year: [2024, 2025, 2026]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "data-*"
+          merge-multiple: true
+          run-id: "46706796276"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: entsoe
+          run-id: "46742857606"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      # newer single-model weather (w_*.csv) and the per-point multi-model weather (w2_*.csv)
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "data-*"
+          merge-multiple: true
+          run-id: "48987393424"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: ls -la *.csv
+      - run: python -W ignore tools/build_weather_multi.py year ${{ matrix.year }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: multi-${{ matrix.year }}
+          path: multi_${{ matrix.year }}.csv
+
+  report:
+    needs: year
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with: {pattern: "multi-*", merge-multiple: true}
+      - run: python -W ignore tools/build_weather_multi.py report
+      - run: cat weather_multi.md >> "$GITHUB_STEP_SUMMARY"
+      - run: cat weather_multi.md
