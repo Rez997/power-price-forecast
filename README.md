@@ -14,7 +14,7 @@ The pipeline runs by itself every day: it pulls new data, retrains the model, fo
 |---|---|---|---|
 | **10-year walk-forward backtest, 2016 – 2026** (95,544 hours) | **MAE 11.2 €/MWh** | MAE 22.1 €/MWh | **49 % lower error**, 41 – 58 % better in every single year, incl. the 2022 gas crisis |
 | Walk-forward, 1 Aug – 1 Dec 2026 | RMSE 13.6 % of the median price | – | down from 17.5 % (v3) through v5 → v6 → long history |
-| Negative-price hours, Nov 2025 – Oct 2026 (p ≥ 0.5) | 84 % caught, 76 % precision | – | ROC AUC 0.99 |
+| Negative-price hours, 2026 walk-forward (p ≥ 0.5) | 83 % caught, 75 % precision | – | ROC AUC 0.99 |
 | Live forecasts since 29 Nov 2026 (`forecasts/scores.csv`) | MAE 24.0 €/MWh | MAE 74.5 €/MWh | includes the Dec 2026 low-wind scarcity days (prices up to 937 €/MWh) |
 
 *Walk-forward = every day/week is forecast by a model trained only on data from before that day, exactly as it would have run live.*
