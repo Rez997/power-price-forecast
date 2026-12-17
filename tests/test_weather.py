@@ -66,3 +66,13 @@ def test_get_waits_longer_on_rate_limit(monkeypatch):
     waits = []
     assert weather._get("u", {}, sleep=waits.append) == {"ok": True}
     assert waits == [30.0, 7.0, 15.0]
+
+
+def test_weather_fetch_is_throttled(tmp_path, monkeypatch):
+    monkeypatch.setattr(weather, "FETCH_LOG", tmp_path / "fetched.json")
+    t0 = pd.Timestamp("2026-12-17T09:00Z")
+    assert weather.fetch_due("multi", now=t0)          # never fetched
+    weather.mark_fetched("multi", now=t0)
+    assert not weather.fetch_due("multi", now=t0 + pd.Timedelta(minutes=15))
+    assert weather.fetch_due("multi", now=t0 + pd.Timedelta(minutes=weather.FETCH_EVERY_MINUTES))
+    assert weather.fetch_due("single", now=t0)         # tracked per source

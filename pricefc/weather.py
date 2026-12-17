@@ -118,6 +118,34 @@ def update(history_start: pd.Timestamp) -> pd.DataFrame:
     return merged
 
 
+# Open-Meteo answers 429 when the shared GitHub runner IPs hit its limits, and the models
+# behind it update every 1-6 hours, so a run fetches only if the last fetch is older than
+# this. With runs every 15 minutes before the auction that keeps ~3 fetches an hour.
+FETCH_EVERY_MINUTES = 20
+FETCH_LOG = config.DATA_DIR / "weather_fetched.json"
+
+
+def fetch_due(name: str, now=None) -> bool:
+    """True if `name` was not fetched in the last FETCH_EVERY_MINUTES."""
+    import json
+    now = now or pd.Timestamp.now(tz="UTC")
+    try:
+        last = pd.Timestamp(json.loads(FETCH_LOG.read_text())[name])
+    except (OSError, ValueError, KeyError):
+        return True
+    return now - last >= pd.Timedelta(minutes=FETCH_EVERY_MINUTES)
+
+
+def mark_fetched(name: str, now=None) -> None:
+    import json
+    try:
+        log = json.loads(FETCH_LOG.read_text())
+    except (OSError, ValueError):
+        log = {}
+    log[name] = (now or pd.Timestamp.now(tz="UTC")).strftime("%Y-%m-%dT%H:%M:%SZ")
+    FETCH_LOG.write_text(json.dumps(log, indent=1, sort_keys=True) + "\n")
+
+
 TARGETS = ["wind_on", "wind_off", "solar"]
 
 

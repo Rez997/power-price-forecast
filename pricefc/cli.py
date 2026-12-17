@@ -245,12 +245,19 @@ def cmd_daily(args) -> int:
     day = args.day or _tomorrow()
     try:  # keep weather current every run (first run back-fills the archive)
         from . import weather
-        weather.update(data.load_history().index.min())
-        try:  # multi-model weather; a failure here keeps the single-model fallback
-            from . import weather_multi
-            weather_multi.update()
-        except Exception as e:  # noqa: BLE001
-            print(f"multi-model weather update failed: {type(e).__name__}: {e}")
+        # A failed fetch (e.g. Open-Meteo 429) keeps the stored weather: the forecast is
+        # still made, with the last fetched weather forecasts.
+        from . import weather_multi
+        for name, update in [("single", lambda: weather.update(data.load_history().index.min())),
+                             ("multi", weather_multi.update)]:
+            if not weather.fetch_due(name):
+                print(f"{name}-model weather fetched less than {weather.FETCH_EVERY_MINUTES} min ago; using it")
+                continue
+            try:
+                update()
+                weather.mark_fetched(name)
+            except Exception as e:  # noqa: BLE001
+                print(f"{name}-model weather update failed, using stored weather: {type(e).__name__}: {e}")
         # The early forecast is made in the first run of the day as a backup, then remade
         # in a late-morning run (before the 12:00 auction) once SMARD has D's load forecast
         # and the weather is fresher: about 7 % lower RMSE (docs/backtest_early.md).
