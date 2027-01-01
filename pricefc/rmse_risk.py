@@ -128,7 +128,8 @@ def live_days() -> pd.DataFrame:
             r = day_features(f)
         except (AttributeError, KeyError):
             continue  # an old file without the supply/demand columns
-        r.update(date=day, rmse_pct=rmse_pct(f.forecast, actual.to_numpy()))
+        r.update(date=day, rmse_pct=rmse_pct(f.forecast, actual.to_numpy()),
+                 rmse_eur=float(np.sqrt(np.mean((f.forecast.to_numpy(float) - actual.to_numpy(float)) ** 2))))
         rows.append(r)
     return pd.DataFrame(rows).set_index("date") if rows else pd.DataFrame()
 
@@ -164,11 +165,11 @@ def logged_expected() -> dict:
 
 
 def last_days(n: int = 10) -> pd.DataFrame:
-    """Actual RMSE % of the last n sent-and-scored days, with the expected value if logged."""
+    """Actual RMSE (% and EUR/MWh) of the last n sent-and-scored days, with the expected value if logged."""
     live = live_days()
     if not len(live):
-        return pd.DataFrame(columns=["rmse_pct", "expected", "low", "high"])
-    t = live[["rmse_pct"]].sort_index().tail(n)
+        return pd.DataFrame(columns=["rmse_pct", "rmse_eur", "expected", "low", "high"])
+    t = live[["rmse_pct", "rmse_eur"]].sort_index().tail(n)
     exp = logged_expected()
     for k in ("expected", "low", "high"):
         t[k] = [exp.get(d, {}).get(k, np.nan) for d in t.index]
@@ -188,7 +189,9 @@ def chart(days: pd.DataFrame) -> bytes:
     colors = ["#2E8B57" if r <= TARGET_PCT else "#D08A2E" if r <= 2 * TARGET_PCT else "#C0392B" for r in v]
     ax.bar(x, v, width=0.6, color=colors, zorder=2)
     for i, r in enumerate(v):
-        ax.text(i, r, f"{r:.1f}%", ha="center", va="bottom", fontsize=9)
+        # Above the bar and the expected range, so the range does not cross the label.
+        y = np.nanmax([r, days.high.iloc[i]])
+        ax.text(i, y + 0.01 * np.nanmax(v), f"{days.rmse_eur.iloc[i]:.0f} €\n{r:.0f}%", ha="center", va="bottom", fontsize=9)
     has_exp = days.expected.notna()
     if has_exp.any():
         e = days[has_exp]
@@ -200,8 +203,8 @@ def chart(days: pd.DataFrame) -> bytes:
     labels = [pd.Timestamp(d).strftime("%b %d") for d in days.index]
     ax.set_xticks(x, labels, fontsize=9)
     ax.set_ylabel("daily RMSE, % of the day's median price")
-    ax.set_ylim(0, max(np.nanmax(v) * 1.15, 2.5 * TARGET_PCT))
-    title = f"Daily RMSE of the forecast sent to Telegram · last {len(days)} days"
+    ax.set_ylim(0, max(np.nanmax([*v, *days.high]) * 1.18, 2.5 * TARGET_PCT))
+    title = f"Daily RMSE of the forecast sent to Telegram, €/MWh and % · last {len(days)} days"
     ax.set_title(title, loc="left", fontsize=12, fontweight="bold")
     ax.grid(axis="y", color="#ddd", lw=0.6, zorder=0)
     for s in ("top", "right"):

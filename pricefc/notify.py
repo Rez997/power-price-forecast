@@ -103,7 +103,7 @@ def summary_fa(f: pd.DataFrame, day: str, early: bool) -> str:
         lines += ["", f"بیشترین مصرف باقیمانده: {_fa(f.residual_load_mw[i] / 1000)} گیگاوات (ساعت {_hour(f.time[i])})",
                   f"کمترین مصرف باقیمانده: {_fa(f.residual_load_mw[j] / 1000)} گیگاوات (ساعت {_hour(f.time[j])})"]
     if early and "load_from_last_week" in f and bool(f.load_from_last_week.iloc[0]):
-        lines += ["", "ℹ️ پیش‌بینی مصرف SMARD هنوز منتشر نشده بود؛ از مصرف هفته قبل استفاده شد."]
+        lines += ["", "ℹ️ پیش‌بینی مصرف SMARD هنوز منتشر نشده بود؛ از مصرف آخرین روز مشابه استفاده شد."]
     return "\n".join(lines)
 
 
@@ -129,7 +129,7 @@ def summary_en(f: pd.DataFrame, day: str, early: bool) -> str:
         lines += ["", f"Peak residual load: {f.residual_load_mw[i] / 1000:,.1f} GW (at {h(f.time[i])})",
                   f"Lowest residual load: {f.residual_load_mw[j] / 1000:,.1f} GW (at {h(f.time[j])})"]
     if early and "load_from_last_week" in f and bool(f.load_from_last_week.iloc[0]):
-        lines += ["", "ℹ️ SMARD's load forecast was not published yet; last week's load was used."]
+        lines += ["", "ℹ️ SMARD's load forecast was not published yet; the load of the last similar day was used."]
     return "\n".join(lines)
 
 
@@ -144,15 +144,21 @@ def _risk_level(pct: float):
     return "🔴 روز پرریسک", "🔴 risky day"
 
 
-def risk_fa(risk: dict) -> list:
+def _risk_eur(f: pd.DataFrame, risk: dict) -> float:
+    """The expected RMSE in EUR/MWh, from the median of the forecast."""
+    from .rmse_risk import _scale
+    return risk["expected"] / 100 * _scale(f.forecast)
+
+
+def risk_fa(risk: dict, eur: float) -> list:
     """Expected RMSE of the forecast (pricefc/rmse_risk.py)."""
-    return ["", f"🎯 خطای مورد انتظار این پیش‌بینی (RMSE): حدود {_fa(risk['expected'], 0)}٪ میانهٔ قیمت، "
+    return ["", f"🎯 خطای مورد انتظار این پیش‌بینی (RMSE): حدود {_fa(eur, 0)} €/MWh، یعنی {_fa(risk['expected'], 0)}٪ میانهٔ قیمت، "
                 f"بازهٔ محتمل {_fa(risk['low'], 0)} تا {_fa(risk['high'], 0)}٪ (هدف: زیر ۱۰٪) | "
                 f"{_risk_level(risk['expected'])[0]}"]
 
 
-def risk_en(risk: dict) -> list:
-    return ["", f"🎯 Expected error of this forecast (RMSE): about {risk['expected']:.0f}% of the median price, "
+def risk_en(risk: dict, eur: float) -> list:
+    return ["", f"🎯 Expected error of this forecast (RMSE): about {eur:.0f} €/MWh, {risk['expected']:.0f}% of the median price, "
                 f"likely range {risk['low']:.0f}–{risk['high']:.0f}% (target: below 10%) | "
                 f"{_risk_level(risk['expected'])[1]}"]
 
@@ -161,8 +167,8 @@ def summary(f: pd.DataFrame, day: str, early: bool, risk: dict = None) -> str:
     """Persian first, then English."""
     fa, en = summary_fa(f, day, early), summary_en(f, day, early)
     if risk:
-        fa += "\n" + "\n".join(risk_fa(risk))
-        en += "\n" + "\n".join(risk_en(risk))
+        fa += "\n" + "\n".join(risk_fa(risk, _risk_eur(f, risk)))
+        en += "\n" + "\n".join(risk_en(risk, _risk_eur(f, risk)))
     return fa + SEPARATOR + en
 
 
@@ -217,6 +223,7 @@ def accuracy(f: pd.DataFrame, actual) -> dict:
         # RMSE as a share of the day's median price (target: below 10 %)
         "rmse_pct_median": float(100 * (err ** 2).mean() ** 0.5 / abs(a.median()))
         if a.median() else float("nan"),
+        "median_actual": float(a.median()),
         "mean_fc": float(f.forecast.mean()), "mean_actual": float(a.mean()),
         "within_10pct": int((err.abs() <= 0.1 * a.abs().clip(lower=10)).sum()),
         "hours": len(f),
@@ -244,6 +251,15 @@ def _signed(x, digits=1) -> str:
     return ("+" if x > 0 else "−" if x < 0 else "") + _fa(abs(x), digits)
 
 
+def _low_price_note(s: dict) -> tuple:
+    """(fa, en) note for days with a median price near zero, where a % of it means little."""
+    from .rmse_risk import MEDIAN_FLOOR
+    if abs(s["median_actual"]) >= MEDIAN_FLOOR:
+        return ()
+    return (f"ℹ️ میانهٔ قیمت این روز فقط {_fa(s['median_actual'])} €/MWh بود؛ درصدها بزرگ‌نمایی می‌کنند، یورو را ببینید",
+            f"ℹ️ The median price was only {s['median_actual']:.1f} €/MWh, so percentages exaggerate; read the € values")
+
+
 def _grade(pct: float) -> str:
     if pct <= 7:
         return "🟢 خیلی دقیق"
@@ -267,6 +283,7 @@ def result_summary_fa(f: pd.DataFrame, actual, day: str, early: bool) -> str:
              f"({_fa(s['mae_pct'])}٪ قیمت متوسط)",
              f"RMSE (خطاهای بزرگ را بیشتر جریمه می‌کند): {_fa(s['rmse'])} €/MWh، "
              f"{_fa(s['rmse_pct_median'])}٪ میانهٔ قیمت (هدف: زیر ۱۰٪)",
+             *_low_price_note(s)[:1],
              f"میانگین روز: پیش‌بینی {_fa(s['mean_fc'])} | واقعی {_fa(s['mean_actual'])} "
              f"({_signed(s['mean_diff_pct'])}٪)",
              f"کمترین واقعی: {_fa(a[s['min_i']])} (ساعت {_hour(f.time[s['min_i']])}) | "
@@ -309,6 +326,7 @@ def result_summary_en(f: pd.DataFrame, actual, day: str, early: bool) -> str:
              f"{_grade_en(s['mae_pct'])}: average hourly error {s['mae']:.1f} €/MWh "
              f"({s['mae_pct']:.1f}% of the average price)",
              f"RMSE: {s['rmse']:.1f} €/MWh, {s['rmse_pct_median']:.1f}% of the median price (target: below 10%)",
+             *_low_price_note(s)[1:],
              f"Daily average: forecast {s['mean_fc']:.1f} | actual {s['mean_actual']:.1f} "
              f"({s['mean_diff_pct']:+.1f}%)",
              f"Actual low: {a[s['min_i']]:.1f} (at {h(f.time[s['min_i']])}) | "
@@ -400,13 +418,13 @@ def send_result(path, actual, day: str, early: bool, creds=None, risk: dict = No
 
 
 def rmse_days_caption(days: pd.DataFrame) -> str:
-    v = days.rmse_pct
+    v, e = days.rmse_pct, days.rmse_eur
     n, under = len(v), int((v <= 10).sum())
     nf = lambda k: str(k).translate(FA_DIGITS)
-    fa = (f"📉 RMSE روزانهٔ پیش‌بینی‌های ارسال‌شده، {nf(n)} روز اخیر: میانگین {_fa(v.mean())}٪، "
-          f"میانه {_fa(v.median())}٪؛ {nf(under)} روز از {nf(n)} زیر هدف ۱۰٪")
-    en = (f"📉 Daily RMSE of the forecasts sent, last {n} days: mean {v.mean():.1f}%, "
-          f"median {v.median():.1f}%; {under} of {n} days below the 10% target")
+    fa = (f"📉 RMSE روزانهٔ پیش‌بینی‌های ارسال‌شده، {nf(n)} روز اخیر: میانگین {_fa(e.mean())} €/MWh ({_fa(v.mean())}٪)، "
+          f"میانه {_fa(e.median())} €/MWh ({_fa(v.median())}٪)؛ {nf(under)} روز از {nf(n)} زیر هدف ۱۰٪")
+    en = (f"📉 Daily RMSE of the forecasts sent, last {n} days: mean {e.mean():.1f} €/MWh ({v.mean():.1f}%), "
+          f"median {e.median():.1f} €/MWh ({v.median():.1f}%); {under} of {n} days below the 10% target")
     return fa + SEPARATOR + en
 
 
