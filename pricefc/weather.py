@@ -190,8 +190,9 @@ def early_inputs(history: pd.DataFrame, weather: pd.DataFrame, day,
 
     With `multi` (weather_multi inputs that cover `day`), wind/solar come from the
     multi-model mapping; hours it does not cover fall back to the single-model mapping.
-    Returns the frame and whether the load for `day` had to be filled with last week's
-    values because SMARD's load forecast was not published yet.
+    Returns the frame and whether the load for `day` had to be filled with an earlier
+    day's values (pricefc/load_fallback.py) because SMARD's load forecast was not
+    published yet.
     """
     from .model import day_bounds
     start, end = day_bounds(day)
@@ -208,5 +209,6 @@ def early_inputs(history: pd.DataFrame, weather: pd.DataFrame, day,
     h.loc[hours, "price"] = float("nan")
     load_missing = h.loc[hours, "load"].isna().any()
     if load_missing:
-        h.loc[hours, "load"] = history.load.reindex(hours - pd.Timedelta(days=7)).to_numpy()
+        from .load_fallback import similar_day_load
+        h.loc[hours, "load"] = similar_day_load(history.load, day, hours).to_numpy()
     return h[h.index < end][config.COLUMNS], bool(load_missing)

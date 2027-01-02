@@ -167,10 +167,11 @@ def cmd_early(args) -> int:
     print(f"early forecast weather: {'multi-model' if multi is not None else 'single model'}")
     inputs, load_fallback = weather.early_inputs(history, w, day, multi=multi)
     if load_fallback:
-        print("SMARD load forecast for the day is not published yet; using last week's load")
+        print("SMARD load forecast for the day is not published yet; using the load of a similar recent day")
     # Before the auction a newer early forecast may replace the day's file; after it
     # (--force) the run is archived only, so the scored early forecast stays pre-auction.
     return _run_forecast(inputs, day, config.EARLY_DIR,
+                         # Column name kept from when this was always last week's load.
                          extra={"load_from_last_week": load_fallback,
                                 "weather": "multi" if multi is not None else "single"},
                          allow_missing=True, replace=now < close)

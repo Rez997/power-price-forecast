@@ -55,8 +55,8 @@ def test_forecast_and_report_show_expected_error():
     f = sample()
     risk = {"expected": 12.0, "low": 8.0, "high": 20.0}
     text = notify.summary(f, "2026-12-01", early=True, risk=risk)
-    assert "حدود ۱۲٪" in text and "۸ تا ۲۰٪" in text
-    assert "about 12% of the median price, likely range 8–20%" in text
+    assert "حدود ۲۴ €/MWh، یعنی ۱۲٪" in text and "about 24 €/MWh, 12%" in text and "۸ تا ۲۰٪" in text
+    assert "12% of the median price, likely range 8–20%" in text
     actual = [x + 30 for x in f.forecast]  # RMSE 30 on a median of 230: 13 %
     text = notify.result_summary(f, actual, "2026-12-01", early=True, risk=risk)
     assert "inside the range" in text and "داخل بازه" in text

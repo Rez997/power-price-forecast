@@ -26,6 +26,10 @@ FUEL_FILE = config.DATA_DIR / "fuel_daily.csv"
 ZONES = ["FR", "NL", "AT", "PL", "CH", "DK1", "DK2", "SE4", "NO2", "BE", "CZ"]
 BORDERS = ["austria", "belgium", "czech_republic", "denmark", "france", "luxembourg",
            "netherlands", "norway", "poland", "sweden", "switzerland"]
+# The same prices at SMARD (chart_data filter ids, region DE), used when Energy-Charts is
+# down: it was from 2026-12-29 to at least 2027-01-01. Equal to the cent on 20-29 Dec 2026.
+SMARD_IDS = {"FR": 254, "NL": 256, "AT": 4170, "PL": 257, "CH": 259, "DK1": 252, "DK2": 253,
+             "SE4": 258, "NO2": 4997, "BE": 4996, "CZ": 261}
 YAHOO = {"gas": "TTF=F", "co2": "CO2.L"}
 EC_URL = "https://api.energy-charts.info"
 HEADERS = {"User-Agent": "power-price-forecast"}
@@ -93,6 +97,49 @@ def fetch_hourly(start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
     return pd.DataFrame(cols)
 
 
+def fetch_smard_prices(since: pd.Timestamp) -> pd.DataFrame:
+    """Neighbours' day-ahead prices from SMARD; a zone that fails is left out."""
+    from . import smard
+    session, cols = requests.Session(), {}
+    since_ms = int(since.timestamp() * 1000)
+    for z, fid in SMARD_IDS.items():
+        try:
+            s = smard._fetch_resolution(fid, "DE", "hour", since_ms, session)
+        except (requests.RequestException, ValueError) as e:
+            print(f"SMARD price {z} unavailable: {type(e).__name__}")
+            continue
+        if len(s):
+            cols[f"p_{z}"] = s
+    return pd.DataFrame(cols)
+
+
+def _fill_prices(hourly: pd.DataFrame, now: pd.Timestamp) -> pd.DataFrame:
+    """Fill missing neighbour prices of the last 10 days from SMARD (only the gaps)."""
+    cols = [f"p_{z}" for z in ZONES]
+    today = now.tz_convert(config.TZ).normalize()
+    # Needed for tomorrow's forecast: every price until the end of today.
+    need = pd.date_range((today - pd.Timedelta(days=10)).tz_convert("UTC"),
+                         (today + pd.Timedelta(days=1)).tz_convert("UTC"), freq="h", inclusive="left")
+    gaps = int(hourly.reindex(index=need, columns=cols).isna().sum().sum())
+    if not gaps:
+        return hourly
+    fresh = fetch_smard_prices(need[0])
+    if fresh.empty:
+        return hourly
+    out = hourly.combine_first(fresh).sort_index()
+    left = int(out.reindex(index=need, columns=cols).isna().sum().sum())
+    print(f"SMARD backup: filled {gaps - left} of {gaps} missing neighbour prices")
+    return out.reindex(columns=[*hourly.columns, *out.columns.difference(hourly.columns)])
+
+
+def _since(hourly: pd.DataFrame) -> pd.Timestamp:
+    """Re-read Energy-Charts from a week before its last data. Flows come only from there, so
+    they show where an outage began even when the prices were filled from SMARD."""
+    flows = hourly[[c for c in hourly if c.startswith("flow_")]].dropna(how="all")
+    last = flows.index.max() if len(flows) else hourly.index.max()
+    return last - pd.Timedelta(days=7)
+
+
 def fetch_daily(start: pd.Timestamp) -> pd.DataFrame:
     out = {}
     for name, sym in YAHOO.items():
@@ -122,15 +169,21 @@ def update(history_start: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Back-fill from the start of the price history once, then re-read the last week."""
     hourly, daily = load()
     now = pd.Timestamp.now(tz="UTC").normalize() + pd.Timedelta(days=2)
-    since = hourly.index.max() - pd.Timedelta(days=7) if len(hourly) else history_start - pd.Timedelta(days=3)
+    since = _since(hourly) if len(hourly) else history_start - pd.Timedelta(days=3)
     try:
         fresh = fetch_hourly(since, now)
         hourly = fresh.combine_first(hourly).sort_index() if len(hourly) else fresh.sort_index()
-        hourly.index.name = "time"
-        hourly.to_csv(MARKET_FILE, float_format="%.2f", date_format="%Y-%m-%dT%H:%M:%SZ")
         print(f"market data: {len(hourly)} hours until {hourly.index.max()}, {hourly.shape[1]} columns")
     except Exception as e:  # noqa: BLE001 - forecast still runs with what is stored
         print(f"Energy-Charts market data unavailable: {type(e).__name__}: {e}")
+    try:
+        if len(hourly):
+            hourly = _fill_prices(hourly, pd.Timestamp.now(tz="UTC"))
+    except Exception as e:  # noqa: BLE001
+        print(f"SMARD neighbour prices unavailable: {type(e).__name__}: {e}")
+    if len(hourly):
+        hourly.index.name = "time"
+        hourly.to_csv(MARKET_FILE, float_format="%.2f", date_format="%Y-%m-%dT%H:%M:%SZ")
     try:
         start = daily.index.max() - pd.Timedelta(days=14) if len(daily) else history_start - pd.Timedelta(days=20)
         fresh = fetch_daily(start.tz_localize(None) if start.tzinfo else start)
